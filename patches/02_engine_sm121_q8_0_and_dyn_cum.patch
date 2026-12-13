@@ -1,0 +1,2560 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e60b3e2..568ef23 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -230,7 +230,7 @@ if(_qwen4exp_cuobjdump)
+   # qwen4exp and the shared CUDA archives it links into basalt. The linked-binary test checks coverage.
+   set(_qwen4exp_kernel_archives
+     core kernels kernels_tile window_gemm fp8_tma mmq
+-    prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
++    prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 prefill_q8_moe vision_cuda
+     model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+   set(_qwen4exp_stack_inputs)
+   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
+@@ -1545,6 +1545,10 @@ add_executable(moe_mxfp8_tile_parity tests/kernels/moe_mxfp8_tile_parity.cpp)
+ target_link_libraries(moe_mxfp8_tile_parity PRIVATE kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME moe_mxfp8_tile_parity COMMAND moe_mxfp8_tile_parity)
+ set_tests_properties(moe_mxfp8_tile_parity PROPERTIES SKIP_RETURN_CODE 77)
++add_executable(moe_q8_tile_parity tests/kernels/moe_q8_tile_parity.cpp)
++target_link_libraries(moe_q8_tile_parity PRIVATE kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME moe_q8_tile_parity COMMAND moe_q8_tile_parity)
++set_tests_properties(moe_q8_tile_parity PROPERTIES SKIP_RETURN_CODE 77)
+ add_executable(peer_tile_parity tests/kernels/peer_tile_parity.cpp)
+ target_link_libraries(peer_tile_parity PRIVATE kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME peer_tile_parity COMMAND peer_tile_parity)
+@@ -2711,6 +2715,16 @@ if(BUILD_TESTING)
+   basalt_gpu_test(NAME qwen4_mx8_prefill_parity COMMAND qwen4_mx8_prefill_parity)
+   set_tests_properties(qwen4_mx8_prefill_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+ endif()
++add_library(prefill_q8_moe STATIC src/prefill/moe_q8_0.cu)
++set_target_properties(prefill_q8_moe PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
++target_include_directories(prefill_q8_moe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
++target_link_libraries(prefill_q8_moe PUBLIC core ${_gpu_runtime_target})
++if(BUILD_TESTING)
++  add_executable(moe_q8_0_test tests/kernels/moe_q8_0_test.cpp)
++  target_link_libraries(moe_q8_0_test PRIVATE prefill_q8_moe ${_gpu_runtime_target})
++  basalt_gpu_test(NAME moe_q8_0_test COMMAND moe_q8_0_test)
++  set_tests_properties(moe_q8_0_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
++endif()
+ # a prompt chunk's products against int8 planes (per-128 block scales) on the int8 tensor cores (W8A8)
+ add_library(prefill_i8 STATIC src/prefill/i8_gemm.cu)
+ set_target_properties(prefill_i8 PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 9b8fe3f..50424e5 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -859,7 +859,7 @@ private:
+     // the format of layer l's routed experts when this card runs them on tensor cores (kernels/moe_ffn.hpp's tiles, 2048 x
+     // 512), 0 when it does not: NVFP4 (40) in the zero-doorbell graph; MXFP8 (46) in every window, the tiles being its
+     // decode kernels (the device-planned tail's and the host-planned windows' groups too)
+-    int tile_type(int64_t l) const;
++    int tile_type(int64_t l, int pairs = -1) const;
+     int tile_format(int64_t l) const;   // the layer's tile format whatever the residency (tile_type's, before the all-resident gate)
+     // the zero-doorbell graph's routed experts of layer l on the tiles
+     bool tile_layer(int64_t l) const { return ar_on() && tile_type(l) != 0; }
+diff --git a/include/basalt/prefill/moe_q8_0.hpp b/include/basalt/prefill/moe_q8_0.hpp
+new file mode 100644
+index 0000000..d2f5c69
+--- /dev/null
++++ b/include/basalt/prefill/moe_q8_0.hpp
+@@ -0,0 +1,71 @@
++// include/basalt/prefill/moe_q8_0.hpp - the prompt path's native Q8_0 experts on the Blackwell INT8 tensor cores
++// (mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32).
++// Weights stay in the pack's block_q8_0 blocks (34 bytes = fp16 d + 32 int8 codes; 4 blocks = 136 bytes per k=128
++// tile, read in place from each expert's blob); activations are rounded per 32-value block to symmetric int8 codes +
++// fp32 scales.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++namespace basalt::prefill::q8_moe {
++
++constexpr int kBlockTokens = 128;
++
++/// Bytes of activation planes for `rows` rows of `cols` values (cols a multiple of 128): int8 codes [rows][cols],
++/// then FP32 block scales [rows][cols / 32] (padded to 16 bytes).
++size_t act_bytes(int64_t rows, int64_t cols);
++
++/// Plans 128-row GEMM blocks per expert into blk_off[0..n] (n <= 1024).
++void plan_blocks(const int32_t* bounds, int n, int32_t* blk_off, void* stream);
++inline int64_t max_blocks(int64_t rows, int n) { return (rows + kBlockTokens - 1) / kBlockTokens + n; }
++
++/// Quantizes `rows` FP32 rows (`ld` floats apart) into Q8_0 activation planes (int8 codes + FP32 per-32 scales).
++void quantize_tokens(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act, void* stream);
++/// Quantizes `rows` FP16 rows (`ld` halfs apart) into Q8_0 activation planes.
++void quantize_f16(const uint16_t* x, int64_t rows, int64_t cols, int64_t ld, void* act, void* stream);
++/// Quantizes FP32 rows [*first, *end) of x (`ld` floats apart; first and end on the device, end - first <= max_rows)
++/// into the same rows of planes holding `act_rows` rows: the rows a product wrote, where the host does not know them.
++void quantize_range(const float* x, int64_t cols, int64_t ld, void* act, int64_t act_rows, const int32_t* first,
++                    const int32_t* end, int64_t max_rows, void* stream);
++
++/// Expert blob addresses a write_table launch carries in its arguments.
++constexpr int kTableMax = 128;
++struct BlobTable {
++    int n = 0;
++    const uint8_t* blob[kTableMax] = {};
++};
++/// dst[0, t.n) = t.blob with a one-block kernel on `stream`: the table travels in the launch's arguments, so it never
++/// queues behind the copy engine's expert copies (as a host-to-device copy would).
++void write_table(const BlobTable& t, unsigned long long* dst, void* stream);
++
++struct Product {
++    const uint8_t* base = nullptr;      ///< expert 0's blob; expert j is at base + j * stride
++    size_t stride = 0;
++    const unsigned long long* blobs = nullptr;   ///< in place of base + j * stride: expert j's blob at blobs[j] (device [n])
++    size_t w_off = 0;
++    int64_t w_rows = 0, w_cols = 0;     ///< w_rows a multiple of 128, w_cols a multiple of 128
++    int n = 0;                          ///< number of experts (<= 1024)
++    const void* act = nullptr;          ///< Q8_0 activation planes (act_bytes(act_rows, w_cols))
++    int64_t act_rows = 0;               ///< rows in `act` (tokens for GATHER, pairs otherwise)
++    const int32_t* bounds = nullptr;    ///< [n + 1] expert row bounds
++    const int32_t* blk_off = nullptr;   ///< [n + 1] from plan_blocks (128-row GEMM blocks per expert)
++    int64_t blocks = 0;                 ///< max GEMM blocks (max_blocks(pairs, n))
++    const int32_t* ids = nullptr;       ///< GATHER: row i reads act row ids[i]; null: row i reads act row i
++    const int32_t* dst_ids = nullptr;   ///< optional output scatter: row i writes dst[dst_ids[i] * ld_dst]
++    float* dst = nullptr;               ///< FP32 output (when dst_f16/dst_bf16/dst_q8 are null)
++    uint16_t* dst_f16 = nullptr;        ///< optional FP16 output (replaces dst)
++    uint16_t* dst_bf16 = nullptr;       ///< without swiglu: optional BF16 output (replaces dst)
++    void* dst_q8 = nullptr;             ///< with swiglu: fused Q8_0 output planes (act_bytes(dst_q8_rows, w_rows/2))
++    int64_t dst_q8_rows = 0;            ///< capacity rows for dst_q8 scale offset (pairs)
++    bool down64 = false;                ///< without swiglu: use 64x64 2-CTA/SM down kernel
++    int64_t ld_dst = 0;
++    bool swiglu = false;                ///< fused gate/up + SwiGLU (w_rows = 2 * F, outputs F values per row)
++    bool gelu = false;                  ///< with swiglu: the GELU (tanh form) gate, h = gelu(g) u (not with the softcaps)
++    float gate_softcap = 0.0f;          ///< > 0: cg * tanh(g / cg) * sigmoid(g) * cu * tanh(u / cu)
++    float up_softcap = 0.0f;
++};
++
++void run(const Product& p, void* stream);
++
++}  // namespace basalt::prefill::q8_moe
+diff --git a/src/kernels/cuda/expert_tile_q8.cuh b/src/kernels/cuda/expert_tile_q8.cuh
+new file mode 100644
+index 0000000..bf64fac
+--- /dev/null
++++ b/src/kernels/cuda/expert_tile_q8.cuh
+@@ -0,0 +1,391 @@
++#pragma once
++// src/kernels/cuda/expert_tile_q8.cuh - grouped Q8_0 expert products (type 8) on SM120/SM121 INT8 tensor cores
++// (mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32), weights as M (16 rows) and activations as N (8 entries).
++//
++// Mirror of expert_tile.cuh for Q8_0 blobs:
++// - Weights remain in the pack's native block_q8_0 layout (34 bytes = fp16 d + 32 int8 qs; 4 blocks = 136 bytes per
++//   k=128 stage) and are staged non-OOB into SMEM via exact 9-part cp.async (8B + 16B).
++// - Activations X (K=2048 -> 2304 B/row) and intermediate H (FF=512 -> 576 B/entry) use row-interleaved Q8_0
++//   storage: [codes: K int8][scales: K/32 fp32], avoiding extra quantization launches between gate_up and down.
++// - Accumulation sums strictly in k = 0..K/32-1 order, so every entry's H and Y are bitwise identical across all
++//   window sizes, tile shapes, and group decompositions.
++
++#include "basalt/kernels/iq_kernels.hpp"
++#include "basalt/kernels/pdl.hpp"
++#include "kernels/cuda/expert_tile.cuh"
++
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <type_traits>
++
++namespace basalt::kernels::xt_q8 {
++
++constexpr int kQ8_0 = 8;
++constexpr int kChunk = 128;          ///< K values per cp.async stage (4 x block_q8_0 = 4 x k32 MMA)
++constexpr int kQ80Bytes = 34;        ///< sizeof(block_q8_0): 2B fp16 d + 32B int8 qs
++constexpr int kBlockBytes = 136;     ///< 4 x 34 B weight bytes per stage
++
++template<int K>
++__host__ __device__ constexpr int act_row_bytes() {
++    return K + (K >> 5) * (int) sizeof(float);   // 2048 -> 2304 B, 512 -> 576 B
++}
++
++template<int K_, int TT_, int ROWS_, int NS_>
++struct Q8Cfg {
++    static constexpr int K = K_, TT = TT_, ROWS = ROWS_, NS = NS_, NT = 2 * ROWS_;
++    static constexpr int ROWB = (K / 32) * kQ80Bytes;
++    static constexpr int CB = kBlockBytes;
++    static constexpr int WSZ = 144;    ///< 9 x 16B: pad (0 or 8) + 136 B weight chunk
++    static constexpr int WP = 9;       ///< pieces per weight row (8x16B + 1x8B)
++    static constexpr int KC = K / kChunk;
++    // AST = 176 B (44 4B-words): 128 B int8 codes + 16 B scales + 32 B pad -> gcd(44, 32) = 4 -> zero bank conflicts
++    // across (group=0..7, tig=0..3) when reading b0/b1!
++    static constexpr int AST = 176;
++    static constexpr int W_SLOT = ROWS * WSZ;
++    static constexpr int A_SLOT = TT * AST;
++    static constexpr int SLOT = W_SLOT + A_SLOT;
++    static constexpr int SMEM = NS * SLOT;
++    static_assert(K % kChunk == 0 && ROWS % 64 == 0 && TT % 8 == 0 && NS >= 2 && NS - 1 <= KC, "q8 tile shape");
++    static_assert(NT <= 256 && SMEM <= 99 * 1024, "q8 tile occupancy & smem");
++};
++
++// ---- device helpers -------------------------------------------------------------------------------------------------
++
++__device__ __forceinline__ uint32_t load_u32_b2(const uint8_t* p) {
++    const uint16_t* q = reinterpret_cast<const uint16_t*>(p);
++    return (uint32_t) q[0] | ((uint32_t) q[1] << 16);
++}
++
++__device__ __forceinline__ void mma_s8(int& d0, int& d1, int& d2, int& d3, uint32_t a0, uint32_t a1, uint32_t a2,
++                                       uint32_t a3, uint32_t b0, uint32_t b1) {
++    int z = 0;
++    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
++        : "=r"(d0), "=r"(d1), "=r"(d2), "=r"(d3)
++        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(z), "r"(z), "r"(z), "r"(z));
++}
++
++__device__ __forceinline__ uint32_t pack_s8x4(float v0, float v1, float v2, float v3, float inv) {
++    int r0 = __float2int_rn(v0 * inv), r1 = __float2int_rn(v1 * inv);
++    int r2 = __float2int_rn(v2 * inv), r3 = __float2int_rn(v3 * inv);
++    uint32_t p;
++    asm("cvt.pack.sat.s8.s32.b32 %0, %1, %2, 0;\n"
++        "cvt.pack.sat.s8.s32.b32 %0, %3, %4, %0;\n"
++        : "=r"(p) : "r"(r3), "r"(r2), "r"(r1), "r"(r0));
++    return p;
++}
++
++__device__ __forceinline__ void cp8(void* dst, const void* src) {
++    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(xt::smem_u32(dst)), "l"(src) : "memory");
++}
++__device__ __forceinline__ void cp16(void* dst, const void* src) {
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(xt::smem_u32(dst)), "l"(src) : "memory");
++}
++
++// Quantizes `rows` FP32 rows of width K (2048) into row-interleaved Q8_0 (stride 2304 B).
++// Runs with 512 threads = 16 warps per row (1 warp = 128 values = 4 blocks of 32).
++template<int K>
++__global__ void __launch_bounds__(512) quant_x_q8_kernel(const float* __restrict__ x, int rows, uint8_t* __restrict__ xq) {
++    pdl_wait();
++    pdl_launch_dependents();
++    const int r = (int) blockIdx.x;
++    if (r >= rows) return;
++    const int w = threadIdx.x >> 5, lane = threadIdx.x & 31;
++    const int col = (w << 7) + (lane << 2);
++    const float4 v = *reinterpret_cast<const float4*>(x + (size_t) r * K + col);
++    float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++#pragma unroll
++    for (int m = 4; m >= 1; m >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, m));
++    const float d = amax * (1.0f / 127.0f);
++    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
++    uint8_t* dst = xq + (size_t) r * act_row_bytes<K>();
++    *reinterpret_cast<uint32_t*>(dst + col) = pack_s8x4(v.x, v.y, v.z, v.w, inv);
++    const float s0 = __shfl_sync(0xffffffffu, d, 0);
++    const float s1 = __shfl_sync(0xffffffffu, d, 8);
++    const float s2 = __shfl_sync(0xffffffffu, d, 16);
++    const float s3 = __shfl_sync(0xffffffffu, d, 24);
++    if (lane == 0) *reinterpret_cast<float4*>(dst + K + (w << 4)) = make_float4(s0, s1, s2, s3);
++}
++
++template<int K, bool GU, class C, int NB>
++__device__ __forceinline__ void item_loop_q8(uint8_t* smem, const uint8_t* const* rowp, int n, const int* s_arow,
++                                             const uint8_t* __restrict__ X, float (&acc)[NB][4][4]) {
++    constexpr int kActRowB = act_row_bytes<K>();
++    const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5, g = lane >> 2, c = lane & 3;
++    const int ra = GU ? 8 * w + g : 16 * w + 2 * g;
++    const int rb = GU ? C::ROWS / 2 + 8 * w + g : 16 * w + 2 * g + 1;
++
++    constexpr int WS = (C::ROWS * C::WP + C::NT - 1) / C::NT;
++    constexpr int AS = (C::TT * 9 + C::NT - 1) / C::NT;   // 8 code chunks + 1 scale chunk per entry
++    const uint8_t* wsrc_even[WS];
++    const uint8_t* wsrc_odd[WS];
++    uint32_t wdst_even[WS], wdst_odd[WS];
++    bool w16_even[WS], w16_odd[WS];
++#pragma unroll
++    for (int k = 0; k < WS; ++k) {
++        const int id = tid + C::NT * k, r = id / C::WP, p = id - r * C::WP;
++        if (C::ROWS * C::WP % C::NT == 0 || id < C::ROWS * C::WP) {
++            const uint8_t* src = rowp[r];
++            const unsigned mis = (unsigned) (reinterpret_cast<uintptr_t>(src) & 15u);
++            const bool e0 = (mis == 0u);
++            w16_even[k] = e0 ? (p < 8) : (p > 0);
++            w16_odd[k]  = e0 ? (p > 0) : (p < 8);
++            wsrc_even[k] = src + (e0 ? p * 16 : (p == 0 ? 0 : p * 16 - 8));
++            wsrc_odd[k]  = src + (e0 ? (p == 0 ? 0 : p * 16 - 8) : p * 16);
++            wdst_even[k] = (uint32_t) (r * C::WSZ + (e0 ? (p < 8 ? p * 16 : 128) : (p == 0 ? 8 : p * 16)));
++            wdst_odd[k]  = (uint32_t) (r * C::WSZ + (e0 ? (p == 0 ? 8 : p * 16) : (p < 8 ? p * 16 : 128)));
++        } else {
++            wsrc_even[k] = nullptr;
++            wsrc_odd[k] = nullptr;
++            wdst_even[k] = wdst_odd[k] = 0u;
++            w16_even[k] = w16_odd[k] = false;
++        }
++    }
++
++    const uint8_t* asrc_k[AS];
++    uint32_t adst_k[AS];
++    bool a_is_scale[AS];
++#pragma unroll
++    for (int k = 0; k < AS; ++k) {
++        const int id = tid + C::NT * k, t = id / 9, p = id - t * 9;
++        if ((C::TT * 9 % C::NT == 0 || id < C::TT * 9) && t < n) {
++            a_is_scale[k] = (p == 8);
++            asrc_k[k] = X + (size_t) s_arow[t] * kActRowB + (p == 8 ? K : p * 16);
++            adst_k[k] = (uint32_t) (t * C::AST + (p == 8 ? 128 : p * 16));
++        } else {
++            asrc_k[k] = nullptr;
++            adst_k[k] = 0u;
++            a_is_scale[k] = false;
++        }
++    }
++
++    const auto load_w = [&](int q, int s) {
++        uint8_t* ws = smem + (size_t) s * C::SLOT;
++        const size_t q_off = (size_t) q * kBlockBytes;
++        const bool odd = ((q & 1) != 0);
++#pragma unroll
++        for (int k = 0; k < WS; ++k) {
++            if (C::ROWS * C::WP % C::NT != 0 && wsrc_even[k] == nullptr) continue;
++            const uint8_t* src = (odd ? wsrc_odd[k] : wsrc_even[k]) + q_off;
++            uint8_t* dst = ws + (odd ? wdst_odd[k] : wdst_even[k]);
++            if (odd ? w16_odd[k] : w16_even[k]) cp16(dst, src);
++            else cp8(dst, src);
++        }
++    };
++    const auto load_a = [&](int q, int s) {
++        uint8_t* as = smem + (size_t) s * C::SLOT + C::W_SLOT;
++        const uint32_t sc_q = (uint32_t) (q << 4);
++        const uint32_t cd_q = (uint32_t) (q * kChunk);
++#pragma unroll
++        for (int k = 0; k < AS; ++k) {
++            if (asrc_k[k] == nullptr) continue;
++            cp16(as + adst_k[k], asrc_k[k] + (a_is_scale[k] ? sc_q : cd_q));
++        }
++    };
++
++#pragma unroll
++    for (int q = 0; q < C::NS - 1; ++q) {
++        load_w(q, q);
++        load_a(q, q);
++        xt::cp_commit();
++    }
++#pragma unroll
++    for (int nb = 0; nb < NB; ++nb)
++#pragma unroll
++        for (int m = 0; m < 4; ++m) acc[nb][m][0] = acc[nb][m][1] = acc[nb][m][2] = acc[nb][m][3] = 0.0f;
++
++    const unsigned oa = (unsigned) (reinterpret_cast<uintptr_t>(rowp[ra]) & 15u);
++    const unsigned ob = (unsigned) (reinterpret_cast<uintptr_t>(rowp[rb]) & 15u);
++
++#pragma unroll 1
++    for (int q = 0; q < C::KC; ++q) {
++        xt::cp_wait<C::NS - 2>();
++        __syncthreads();
++        if (q + C::NS - 1 < C::KC) {
++            const int qs = q + C::NS - 1;
++            load_w(qs, qs % C::NS);
++            load_a(qs, qs % C::NS);
++        }
++        xt::cp_commit();
++
++        const uint8_t* W = smem + (size_t) (q % C::NS) * C::SLOT;
++        const uint8_t* A = W + C::W_SLOT;
++        const unsigned pada = (q & 1) ? (oa ^ 8u) : oa;
++        const unsigned padb = (q & 1) ? (ob ^ 8u) : ob;
++        const uint8_t* wpa = W + ra * C::WSZ + pada;
++        const uint8_t* wpb = W + rb * C::WSZ + padb;
++
++        auto step = [&]<int KS>() {
++            const uint8_t* ba = wpa + KS * kQ80Bytes;
++            const uint8_t* bb = wpb + KS * kQ80Bytes;
++            const float dwa = __half2float(*reinterpret_cast<const __half*>(ba));
++            const float dwb = __half2float(*reinterpret_cast<const __half*>(bb));
++            uint32_t a0, a1, a2, a3;
++            if constexpr ((KS & 1) == 0) {
++                a0 = load_u32_b2(ba + 2 + 4 * c);
++                a2 = load_u32_b2(ba + 18 + 4 * c);
++                a1 = load_u32_b2(bb + 2 + 4 * c);
++                a3 = load_u32_b2(bb + 18 + 4 * c);
++            } else {
++                a0 = *reinterpret_cast<const uint32_t*>(ba + 2 + 4 * c);
++                a2 = *reinterpret_cast<const uint32_t*>(ba + 18 + 4 * c);
++                a1 = *reinterpret_cast<const uint32_t*>(bb + 2 + 4 * c);
++                a3 = *reinterpret_cast<const uint32_t*>(bb + 18 + 4 * c);
++            }
++#pragma unroll
++            for (int nb = 0; nb < NB; ++nb) {
++                const uint8_t* ar = A + (nb * 8 + g) * C::AST + KS * 32;
++                const uint32_t b0 = *reinterpret_cast<const uint32_t*>(ar + 4 * c);
++                const uint32_t b1 = *reinterpret_cast<const uint32_t*>(ar + 16 + 4 * c);
++                const float da0 = *reinterpret_cast<const float*>(A + (nb * 8 + 2 * c) * C::AST + 128 + KS * 4);
++                const float da1 = *reinterpret_cast<const float*>(A + (nb * 8 + 2 * c + 1) * C::AST + 128 + KS * 4);
++                int c0, c1, c2i, c3;
++                mma_s8(c0, c1, c2i, c3, a0, a1, a2, a3, b0, b1);
++                acc[nb][0][0] = fmaf((float) c0, dwa * da0, acc[nb][0][0]);
++                acc[nb][0][1] = fmaf((float) c1, dwa * da1, acc[nb][0][1]);
++                acc[nb][0][2] = fmaf((float) c2i, dwb * da0, acc[nb][0][2]);
++                acc[nb][0][3] = fmaf((float) c3, dwb * da1, acc[nb][0][3]);
++            }
++        };
++        step.template operator()<0>();
++        step.template operator()<1>();
++        step.template operator()<2>();
++        step.template operator()<3>();
++    }
++    xt::cp_wait<0>();
++    __syncthreads();
++}
++
++template<int K, class C>
++__global__ void __launch_bounds__(C::NT, 2) gate_up_q8_kernel(xt::Plan P, NativeExpertLayout L,
++                                                              const uint8_t* __restrict__ X, uint8_t* __restrict__ H) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
++    pdl_wait();
++    pdl_launch_dependents();
++    extern __shared__ __align__(128) uint8_t smem[];
++    __shared__ int s_t[3];
++    __shared__ int s_arow[C::TT];
++    __shared__ const uint8_t* s_rowp[C::ROWS];
++
++    const int tid = threadIdx.x;
++    const int nblk = 2 * (int) L.n_ff / C::ROWS;
++    const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
++    if (tid < 32) xt::find_tile<C::TT>(P, tile, s_t);
++    __syncthreads();
++    const int gi = s_t[0];
++    if (gi < 0) return;
++    const int e0 = s_t[1], n = s_t[2], i0 = rblk * (C::ROWS / 2);
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
++    for (int r = tid; r < C::ROWS; r += C::NT) {
++        const bool up = r >= C::ROWS / 2;
++        s_rowp[r] = blob + (up ? L.up_off : 0) + (size_t) (i0 + (up ? r - C::ROWS / 2 : r)) * C::ROWB;
++    }
++    if (tid < C::TT) s_arow[tid] = tid < n ? P.tok[e0 + tid] : 0;
++    __syncthreads();
++
++    const int lane = tid & 31, w = tid >> 5, g = lane >> 2, c = lane & 3;
++    constexpr int S_H = C::ROWS / 2 + 4;   // 36 or 68 floats (4-float aligned for float4, padded against bank conflicts)
++    float* s_h = reinterpret_cast<float*>(smem);
++    constexpr int kHRowB = act_row_bytes<K == 2048 ? 512 : 512>();   // down width (L.n_ff) used dynamically below
++
++    auto run = [&](auto nbc) {
++        constexpr int NB = decltype(nbc)::value;
++        float acc[NB][4][4];
++        item_loop_q8<K, true, C, NB>(smem, s_rowp, n, s_arow, X, acc);
++        const int ch_local = 8 * w + g;
++#pragma unroll
++        for (int nb = 0; nb < NB; ++nb)
++#pragma unroll
++            for (int p = 0; p < 2; ++p) {
++                const int t = nb * 8 + 2 * c + p;
++                if (t < n) s_h[t * S_H + ch_local] = xt::swiglu(L, acc[nb][0][p], acc[nb][0][2 + p]);
++            }
++    };
++    switch ((n + 7) >> 3) {
++        case 1: run(std::integral_constant<int, 1>{}); break;
++        case 2: if constexpr (C::TT >= 16) run(std::integral_constant<int, 2>{}); break;
++        case 3: if constexpr (C::TT >= 24) run(std::integral_constant<int, 3>{}); break;
++        default: if constexpr (C::TT >= 32) run(std::integral_constant<int, 4>{}); break;
++    }
++    __syncthreads();
++
++    const int n_ff = (int) L.n_ff;
++    const size_t h_stride = (size_t) n_ff + (size_t) (n_ff >> 5) * sizeof(float);
++    const int n_blk_total = n * (C::ROWS / 64);
++    for (int bid = tid >> 3; bid < n_blk_total; bid += (C::NT >> 3)) {
++        const int bq = (C::ROWS == 64) ? 0 : (bid & 1);
++        const int t = (C::ROWS == 64) ? bid : (bid >> 1);
++        const int sub = tid & 7;
++        const float4 v = *reinterpret_cast<const float4*>(s_h + t * S_H + bq * 32 + sub * 4);
++        float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++#pragma unroll
++        for (int m = 4; m >= 1; m >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, m));
++        const float d = amax * (1.0f / 127.0f);
++        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
++        const uint32_t q4 = pack_s8x4(v.x, v.y, v.z, v.w, inv);
++        uint8_t* h_row = H + (size_t) (e0 + t) * h_stride;
++        const int g_ch = i0 + bq * 32;
++        *reinterpret_cast<uint32_t*>(h_row + g_ch + sub * 4) = q4;
++        if (sub == 0) *reinterpret_cast<float*>(h_row + n_ff + (g_ch >> 5) * 4) = d;
++    }
++    (void) kHRowB;
++#else
++    (void) P; (void) L; (void) X; (void) H;
++    __trap();
++#endif
++}
++
++template<int K, class C>
++__global__ void __launch_bounds__(C::NT, 2) down_q8_kernel(xt::Plan P, NativeExpertLayout L,
++                                                           const uint8_t* __restrict__ H, float* __restrict__ out) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
++    pdl_wait();
++    pdl_launch_dependents();
++    extern __shared__ __align__(128) uint8_t smem[];
++    __shared__ int s_t[3];
++    __shared__ int s_arow[C::TT];
++    __shared__ const uint8_t* s_rowp[C::ROWS];
++
++    const int tid = threadIdx.x;
++    const int nblk = (int) L.n_embd / C::ROWS;
++    const int tile = (int) blockIdx.x / nblk, rblk = (int) blockIdx.x - tile * nblk;
++    if (tid < 32) xt::find_tile<C::TT>(P, tile, s_t);
++    __syncthreads();
++    const int gi = s_t[0];
++    if (gi < 0) return;
++    const int e0 = s_t[1], n = s_t[2], n0 = rblk * C::ROWS;
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
++    for (int r = tid; r < C::ROWS; r += C::NT) s_rowp[r] = blob + L.down_off + (size_t) (n0 + r) * C::ROWB;
++    if (tid < C::TT) s_arow[tid] = e0 + tid;
++    __syncthreads();
++
++    const int lane = tid & 31, w = tid >> 5, g = lane >> 2, c = lane & 3;
++    const int ch = n0 + 16 * w + 2 * g;
++    auto run = [&](auto nbc) {
++        constexpr int NB = decltype(nbc)::value;
++        float acc[NB][4][4];
++        item_loop_q8<K, false, C, NB>(smem, s_rowp, n, s_arow, H, acc);
++#pragma unroll
++        for (int nb = 0; nb < NB; ++nb)
++#pragma unroll
++            for (int p = 0; p < 2; ++p) {
++                const int t = nb * 8 + 2 * c + p;
++                if (t < n) {
++                    const float2 v = make_float2(acc[nb][0][p], acc[nb][0][2 + p]);
++                    *reinterpret_cast<float2*>(out + (size_t) P.dst[e0 + t] * L.n_embd + ch) = v;
++                }
++            }
++    };
++    switch ((n + 7) >> 3) {
++        case 1: run(std::integral_constant<int, 1>{}); break;
++        case 2: if constexpr (C::TT >= 16) run(std::integral_constant<int, 2>{}); break;
++        case 3: if constexpr (C::TT >= 24) run(std::integral_constant<int, 3>{}); break;
++        default: if constexpr (C::TT >= 32) run(std::integral_constant<int, 4>{}); break;
++    }
++#else
++    (void) P; (void) L; (void) H; (void) out;
++    __trap();
++#endif
++}
++
++}  // namespace basalt::kernels::xt_q8
+diff --git a/src/kernels/cuda/iq_kernels.cu b/src/kernels/cuda/iq_kernels.cu
+index 248d9bb..46ec1a2 100644
+--- a/src/kernels/cuda/iq_kernels.cu
++++ b/src/kernels/cuda/iq_kernels.cu
+@@ -1806,6 +1806,11 @@ static bool gu_rows2_on() {
+     return on;
+ }
+ 
++static bool q8_fast_nat_on() {
++    static const bool on = basalt::core::exp_flag("q8_fast_nat", 1) != 0;
++    return on;
++}
++
+ // native_gu_multi_kernel<TG, false, KC> with two adjacent rows a warp: a group of one entry (every group of a one-token
+ // window) issues both rows' weight loads before the first dot, half the blocks, so the launch is about one wave
+ // instead of two.  Each row is row_dot_multi's: the same calls, lane-strided the same way, summed in the same order,
+@@ -3312,6 +3317,17 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
+             return;
+         }
+     }
++    if constexpr (TG == 8) {   // Q8_0 n_embd 2048 (64 blocks * 4 calls = 256): unrolled row + PDL launch dependents
++        if (!g_old_kernels && q8_fast_nat_on() && L.n_embd == 2048) {
++            if (rows2 && L.n_ff % 2 == 0) {
++                const dim3 g2((unsigned) ((L.n_ff + GU_ROWS - 1) / GU_ROWS), grid.y);
++                native_gu_rows2_kernel<8, 256><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
++                return;
++            }
++            native_gu_multi_kernel<8, false, 256><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
++            return;
++        }
++    }
+     if constexpr (TG == 39) {   // MXFP4 n_embd 2048 (64 blocks * 2 calls = 128): unrolled row + PDL launch dependents
+         if (!g_old_kernels && L.n_embd == 2048) {
+             native_gu_multi_kernel<39, false, 128><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+@@ -3344,7 +3360,8 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
+ template<int TD>
+ bool down_sub8(const NativeExpertLayout& L) {
+     if constexpr (TD == 40) return L.n_ff == 1152 || L.n_ff == 512;
+-    else if constexpr (TD == 8 || TD == 46) return L.n_ff == 1152 && L.n_embd == 2304;   // Q8_0 at 1152 x 2304: 144 calls
++    else if constexpr (TD == 8) return (L.n_ff == 1152 && L.n_embd == 2304) || (q8_fast_nat_on() && L.n_ff == 512 && L.n_embd == 2048);
++    else if constexpr (TD == 46) return L.n_ff == 1152 && L.n_embd == 2304;
+     else if constexpr (kDown40<TD> || TD == 42) return false;
+     else return L.n_ff % Fmt<TD>::qk == 0 && (L.n_ff / Fmt<TD>::qk) * Fmt<TD>::ipb == kDownSub8Calls;
+ }
+@@ -3364,6 +3381,13 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
+                 return;
+             }
+         }
++        if constexpr (TD == 8) {
++            if (L.n_ff == 512) {   // 64 calls a row (16 blocks * 4 calls), 4 rows/warp, 0 SMEM, L2 prefetch + PDL
++                if (dep) launch_dependent(native_down_sub8_kernel<8, true, 64>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
++                else native_down_sub8_kernel<8, false, 64><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
++                return;
++            }
++        }
+         if (dep) launch_dependent(native_down_sub8_kernel<TD, true>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+         else native_down_sub8_kernel<TD><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+     }
+diff --git a/src/kernels/cuda/moe_tile.cu b/src/kernels/cuda/moe_tile.cu
+index dc455e8..06c9cf0 100644
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -9,6 +9,7 @@
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/log.hpp"
+ #include "kernels/cuda/expert_tma.cuh"
++#include "kernels/cuda/expert_tile_q8.cuh"
+ 
+ #include <cuda_bf16.h>
+ #include <cuda_fp16.h>
+@@ -71,12 +72,19 @@ constexpr int kWideDown = 1024;
+ // MXFP8 (expert_tile.cuh's kernels; rows twice NVFP4's bytes): below kMxNarrow pairs 64 weight rows an item by 8 entries
+ // over three stages (more items: a few experts' rows still fill the card), then 128 rows by 8, 128 rows by 16 over two
+ // stages from kMxMid, and 64 rows by 32 from kMxWide, where most experts have more than 16 entries.
+-constexpr int kMxNarrow = 24, kMxMid = 128, kMxWide = 1024;
+-template<int K> using MxNarrow = xt::Cfg<xt::kMxfp8, K, 8, 64, 3>;
++constexpr int kMxNarrow = 128, kMxMid = 128, kMxWide = 1024;
++template<int K> using MxNarrow = xt::Cfg<xt::kMxfp8, K, 8, 32, 4>;
+ template<int K> using MxSmall = xt::Cfg<xt::kMxfp8, K, 8, 128, 3>;
+ template<int K> using MxMid = xt::Cfg<xt::kMxfp8, K, 16, 128, 2>;
+ template<int K> using MxWide = xt::Cfg<xt::kMxfp8, K, 32, 64, 2>;
+ 
++// Q8_0 (expert_tile_q8.cuh): INT8 SM121 tensor cores, row-interleaved Q8_0 activations in xh / h.
++constexpr int kQ8Narrow = 128, kQ8Mid = 1024;
++template<int K> using Q8NarrowGu = xt_q8::Q8Cfg<K, 8, 64, 2>;
++template<int K> using Q8NarrowDn = xt_q8::Q8Cfg<K, 8, 64, 2>;
++template<int K> using Q8Mid      = xt_q8::Q8Cfg<K, 16, 64, 2>;
++template<int K> using Q8Wide     = xt_q8::Q8Cfg<K, 32, 64, 2>;
++
+ // down_kernel's finish, never run here (fin is false): the pairs' rows are the call's output
+ struct NoFinish {
+     int* tickets = nullptr;
+@@ -97,6 +105,17 @@ xt::Plan plan_of(const TilePlan& p) {
+ 
+ NativeExpertLayout layout_of(const Experts& e) {
+     NativeExpertLayout L;
++    if (e.type == xt_q8::kQ8_0) {
++        L.gu_type = L.d_type = L.up_type = xt_q8::kQ8_0;
++        L.n_embd = e.hidden;
++        L.n_ff = e.ff;
++        L.gu_row = L.up_row = (size_t) e.hidden / 32 * 34;
++        L.d_row = (size_t) e.ff / 32 * 34;
++        L.up_off = (size_t) e.ff * L.gu_row;
++        L.down_off = 2 * L.up_off;
++        L.bytes = L.down_off + (size_t) e.hidden * L.d_row;
++        return L;
++    }
+     const bool mx = e.type == xt::kMxfp8;
+     L.gu_type = L.d_type = L.up_type = mx ? xt::kMxfp8 : xt::kNvfp4;
+     L.n_embd = e.hidden;
+@@ -130,6 +149,22 @@ void mx_gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uin
+     launch_pdl(kern, dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), xh, h);
+ }
+ 
++template<class C>
++void q8_gate_up_one(const Experts& e, const TilePlan& p, const uint8_t* xq, uint8_t* hq, cudaStream_t s) {
++    auto* kern = xt_q8::gate_up_q8_kernel<kHidden, C>;
++    set_smem<C>((const void*) kern);
++    const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (2 * kFf / C::ROWS);
++    launch_pdl(kern, dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), xq, hq);
++}
++
++template<class C>
++void q8_down_one(const Experts& e, const TilePlan& p, const uint8_t* hq, float* y, cudaStream_t s) {
++    auto* kern = xt_q8::down_q8_kernel<kFf, C>;
++    set_smem<C>((const void*) kern);
++    const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
++    launch_pdl(kern, dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), hq, y);
++}
++
+ template<class C>
+ void mx_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
+     auto* kern = xt::down_kernel<xt::kMxfp8, kFf, C, NoFinish>;
+@@ -168,8 +203,8 @@ void gate_up_one(const Experts& e, const TilePlan& p, const void* xh, uint16_t*
+ 
+ void check_shape(const Experts& e, const TilePlan& p, const char* what) {
+     if (e.hidden != kHidden || e.ff != kFf || e.n_expert > xt::kMaxGroups || p.pairs > kPlanMaxPairs ||
+-        (e.type != xt::kNvfp4 && e.type != xt::kMxfp8)) {
+-        basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 %d x %d, "
++        (e.type != xt::kNvfp4 && e.type != xt::kMxfp8 && e.type != xt_q8::kQ8_0)) {
++        basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 / Q8_0 %d x %d, "
+                            "%d experts)", what, e.type, e.hidden, e.ff, e.n_expert, p.pairs, kHidden, kFf, xt::kMaxGroups);
+         std::abort();
+     }
+@@ -181,6 +216,16 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
+     if (p.pairs <= 0) return;
+     check_shape(e, p, "moe gate_up_tile");
+     const cudaStream_t s = (cudaStream_t) stream;
++    if (e.type == xt_q8::kQ8_0) {
++        auto* xq = reinterpret_cast<uint8_t*>(xh);
++        auto* hq = reinterpret_cast<uint8_t*>(h);
++        launch_pdl(xt_q8::quant_x_q8_kernel<kHidden>, dim3((unsigned) rows), dim3(512), 0, s, x, rows, xq);
++        if (p.pairs < kQ8Narrow) q8_gate_up_one<Q8NarrowGu<kHidden>>(e, p, xq, hq, s);
++        else if (p.pairs < kQ8Mid) q8_gate_up_one<Q8Mid<kHidden>>(e, p, xq, hq, s);
++        else q8_gate_up_one<Q8Wide<kHidden>>(e, p, xq, hq, s);
++        check("moe gate_up_tile");
++        return;
++    }
+     if (e.type == xt::kMxfp8) {
+         const int words = rows * kHidden / 2;
+         launch_pdl(rows_bf16_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words,
+@@ -216,6 +261,15 @@ void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y,
+ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream) {
+     if (p.pairs <= 0) return;
+     check_shape(e, p, "moe down_tile");
++    if (e.type == xt_q8::kQ8_0) {
++        const cudaStream_t s = (cudaStream_t) stream;
++        const auto* hq = reinterpret_cast<const uint8_t*>(h);
++        if (p.pairs < kQ8Narrow) q8_down_one<Q8NarrowDn<kFf>>(e, p, hq, y, s);
++        else if (p.pairs < kQ8Mid) q8_down_one<Q8Mid<kFf>>(e, p, hq, y, s);
++        else q8_down_one<Q8Wide<kFf>>(e, p, hq, y, s);
++        check("moe down_tile");
++        return;
++    }
+     if (e.type == xt::kMxfp8) {
+         const cudaStream_t s = (cudaStream_t) stream;
+         if (p.pairs < kMxNarrow) mx_down_one<MxNarrow<kFf>>(e, p, h, y, s);
+diff --git a/src/models/qwen4exp/decode/verify/expert_resources.cpp b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+index 89a92b1..05c1f60 100644
+--- a/src/models/qwen4exp/decode/verify/expert_resources.cpp
++++ b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+@@ -29,10 +29,14 @@
+ 
+ namespace basalt::core {
+ 
+-int Verifier::tile_type(int64_t l) const {
++int Verifier::tile_type(int64_t l, int pairs) const {
+     // NVFP4: CUDA0's groups run on the tiles whichever tier the window's other experts sit in (the CPU share runs the q8_1
+     // dot on its own rows). Beside a peer card or a layer split's stage, CUDA0 keeps the tiles for the all-resident graph.
+     const int t = tile_format(l);
++    if (t == 8 && pairs >= 0) {
++        static const int min_pairs = basalt::core::exp_flag("q8_tile_min", 384);
++        if (pairs < min_pairs) return 0;
++    }
+     const bool alone = peer_ == nullptr && xpeers_.empty() && lb_ == 0 && (le_ < 0 || le_ == g_->n_layers);
+     return t == 40 && !(ar_on() || alone) ? 0 : t;
+ }
+@@ -46,6 +50,7 @@ int Verifier::tile_format(int64_t l) const {
+     const basalt::kernels::NativeExpertLayout L = basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+     if (f.gu_type == 40 && L.bytes == basalt::kernels::moe::tail_offset(2048, 512) + 16) return 40;
+     if (f.gu_type == 46 && L.bytes == lay.blob_bytes(l)) return 46;
++    if (f.gu_type == 8 && L.bytes == lay.blob_bytes(l) && basalt::core::exp_flag("q8_dec_tile", 1) != 0) return 8;
+     return 0;
+ }
+ using namespace verify_detail;
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index a00702e..4e7e59b 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -201,7 +201,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+     {
+         // the read's first kernel follows a combine, copy or wait: a plain launch, except after the device-planned
+         // tail's combine kernel (PDL2) or the tensor-core experts' last kernel (down, or the window's combine)
+-        const bool after_tiles = l > v_.lb_ && !dm && v_.ar_on() && v_.tile_layer(l - 1) && !cvec().covers(l - 1);
++        const bool after_tiles = l > v_.lb_ && !dm && v_.ar_on() && (v_.ar_on() && v_.tile_type(l - 1, n * (int) K) != 0) && !cvec().covers(l - 1);
+         const bool after_kernel = pdl && (dm || after_tiles) && dec_hc && l > v_.lb_ && !(l == 1 && ple_on);
+         PdlScope ps(pdl, !after_kernel);
+         if (dec_hc) {
+@@ -302,7 +302,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+     glue_on = false;
+     if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_hc && hc_fused_q8_rows_ok() && n <= kVerifySegMaxT) {   // (the read's published counts are one tile's)
+         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
+-        glue_on = v_.dm_->vram < 0 && v_.tile_type(l) == 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
++        glue_on = v_.dm_->vram < 0 && v_.tile_type(l, n * (int) K) == 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
+         if (!glue_on && f.gu_act != basalt::kernels::cpu::kNativeActF32)   // float-row layers have no glue by design
+             note_fallback("glue off for the layer's experts", f.gu_type, f.d_type);
+     }
+@@ -448,7 +448,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+             }
+             cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+             ra.mode = 1;
+-            if (v_.tile_type(l) != 0) ra.xq = nullptr;   // tile layers read mixed_ directly; skip unused q8_1 rows
++            if (v_.tile_type(l, n * (int) K) != 0) ra.xq = nullptr;   // tile layers read mixed_ directly; skip unused q8_1 rows
+         }
+         if (!glue_on) dec_moe_route(ra, cs);
+     } else if (route_planned) {
+@@ -499,7 +499,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+     }
+     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read
+     // mixed_, which stays live until post
+-    if (dm || v_.tile_type(l) != 0) {}
++    if (dm || v_.tile_type(l, n * (int) K) != 0) {}
+     else if (basalt::kernels::cpu::expert_layout().native)
+         native_expert_act_rows(basalt::kernels::cpu::expert_layout().fmt[(size_t) l], xm, n, v_.nat_xq_, cs);
+     else
+diff --git a/src/models/qwen4exp/decode/verify/record_moe.cpp b/src/models/qwen4exp/decode/verify/record_moe.cpp
+index 664da99..98ec0f2 100644
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -69,7 +69,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+     };
+     // the groups on tensor cores (kernels/moe_ffn.hpp; tile_type): every entry's bits are its own at any window size
+     // or company (expert_tile.cuh), so the same entry gives the same row on every path below
+-    const int tty = v_.tile_type(l);
++    const int tty = v_.tile_type(l, n * (int) K);
+     auto tiles = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, const int32_t* gd,
+                      const int32_t* gt, float* dst_buf) {
+         const auto& f = lay.fmt[(size_t) l];
+diff --git a/src/models/qwen4exp/load/engine_run.cpp b/src/models/qwen4exp/load/engine_run.cpp
+index 20b49cf..884f334 100644
+--- a/src/models/qwen4exp/load/engine_run.cpp
++++ b/src/models/qwen4exp/load/engine_run.cpp
+@@ -417,6 +417,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+             // MXFP8 at 2048 x 512: the tensor-core tiles on the GPU in every window, the FP8 block-scaled products in
+             // the prompt path
+             const bool mx8 = f.gu_type == 46 && f.up_type == 46 && f.d_type == 46 && f.n_embd == 2048 && f.n_ff == 512;
++            const bool q8t = f.gu_type == 8 && f.up_type == 8 && f.d_type == 8 && f.n_embd == 2048 && f.n_ff == 512 &&
++                             basalt::core::exp_flag("q8_moe", 1) != 0;
+             const bool tail = basalt::kernels::dec_moe_layer_ok(f, o.peer_device >= 1 || split_mode);
+             basalt::log::info("basalt generate", "experts %s%s%s/%s, layers %lld-%lld: decode %s, prefill %s, CPU tier dot",
+                          basalt::ggml_type_name((uint32_t) f.gu_type), mixed ? "+" : "",
+@@ -425,6 +427,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+                          mx8 ? (tail ? "device-planned tail + tensor-core tiles" : "tensor-core tiles")
+                              : tail ? "device-planned tail + grouped kernels" : "grouped kernels",
+                          mx8 ? "MXFP8 tensor cores"
++                             : q8t ? "Q8_0 tensor cores"
+                              : basalt::prefill::mmq::fits(f.gu_type, 2 * f.n_ff) && basalt::prefill::mmq::fits(f.up_type, 2 * f.n_ff) &&
+                                        basalt::prefill::mmq::fits(f.d_type, f.n_embd)
+                                    ? "MMQ" : "dequant GEMM");
+diff --git a/src/models/qwen4exp/prefill/combine.cpp b/src/models/qwen4exp/prefill/combine.cpp
+index aa875e3..aa31212 100644
+--- a/src/models/qwen4exp/prefill/combine.cpp
++++ b/src/models/qwen4exp/prefill/combine.cpp
+@@ -1,4 +1,5 @@
+ #include "experts.hpp"
++#include "basalt/core/diag.hpp"
+ #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+ #include "basalt/models/qwen4exp/decode/mtp.hpp"
+ #include "basalt/core/peer_experts.hpp"
+@@ -26,7 +27,8 @@ bool Prefill::Run::Chunk::Experts::finish() {
+     }
+     if (peer_now && !ppc->share->join(m.cs, err)) return false;   // multi-GPU: the peer's rows are in Dm
+     if (!(l == 0 && ple_on)) copy_ahead(l + 1);   // layer 1's upload of its PLE rows goes first
+-    if (fp4_fused_l && fp4::tma_fits((int) N, (int) FF)) {
++    static const bool q8_dm16 = basalt::core::exp_flag("q8_dm16", 1) != 0;
++    if ((fp4_fused_l && fp4::tma_fits((int) N, (int) FF)) || (q8_flat_l && !cpu_fut.valid() && !peer_now && q8_dm16)) {
+         m.comb = HcCombine{reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, (int) K};   // the layer's hc write sums it
+     } else {
+         moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, K, m.cs);
+diff --git a/src/models/qwen4exp/prefill/expert_mmq.cpp b/src/models/qwen4exp/prefill/expert_mmq.cpp
+index 0c7e62e..8537c17 100644
+--- a/src/models/qwen4exp/prefill/expert_mmq.cpp
++++ b/src/models/qwen4exp/prefill/expert_mmq.cpp
+@@ -6,6 +6,7 @@
+ #include "basalt/prefill/moe_mmq.hpp"
+ #include "basalt/prefill/moe_fp4.hpp"
+ #include "basalt/prefill/moe_mxfp8.hpp"
++#include "basalt/prefill/moe_q8_0.hpp"
+ #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+ #include "basalt/log.hpp"
+ #include <algorithm>
+@@ -15,11 +16,14 @@ namespace basalt::prefill {
+ using namespace detail;
+ 
+ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
+-    if (use_mmq || mx8_l) {
++    if (use_mmq || mx8_l || q8_l) {
+         // the layer's activations as q8_1 rows in expert order, straight from `mixed`
+         if (mx8_l) {   // the activations as MXFP8, once per token: the gate/up product reads a row's token
+             const Mx8Ptrs xp = mx8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
+             mxfp8::quantize_tokens(m.mixed32(T, m.cs), T, N, N, xp.xa, m.cs);
++        } else if (q8_l) {
++            const Q8Ptrs xp = q8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
++            q8_moe::quantize_tokens(m.mixed32(T, m.cs), T, N, N, xp.xa, m.cs);
+         } else if (!fp4_l) {
+             mmq::quantize(m.mixed32(T, m.cs), m.src_dev, m.Xq, mmq_gt, N, N, T * K, m.cs);
+         }
+@@ -54,6 +58,7 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
+ 
+ void Prefill::Run::Chunk::Experts::Group::flush() {
+     if (mx8_l) { mx8_flush(); return; }
++    if (q8_l) { q8_flush(); return; }
+     if (fp4_l) { fp4_flush(); return; }
+     if (gg.n <= gg.first) return;
+     const auto& f = lay.fmt[(size_t) l];
+diff --git a/src/models/qwen4exp/prefill/expert_q8.cpp b/src/models/qwen4exp/prefill/expert_q8.cpp
+new file mode 100644
+index 0000000..80b809c
+--- /dev/null
++++ b/src/models/qwen4exp/prefill/expert_q8.cpp
+@@ -0,0 +1,147 @@
++// The prompt path's Q8_0 experts (type 8 at N x FF, gate, up and down) on the Blackwell INT8 tensor cores
++// (prefill/moe_q8_0.hpp), the weights read in place from the blobs: the tokens' activations quantized once per layer,
++// gate/up with fused SwiGLU into FP32 H rows, H to Q8_0, down into Dm's FP32 rows.
++#include "experts.hpp"
++#include "basalt/core/diag.hpp"
++#include "basalt/core/progress.hpp"
++#include "basalt/log.hpp"
++#include "basalt/prefill/moe_q8_0.hpp"
++
++#include <algorithm>
++
++namespace basalt::prefill {
++using namespace detail;
++
++namespace {
++
++void q8_products(const Q8Ptrs& p, const q8_moe::BlobTable& t, const int32_t* bounds, int64_t max_rows, const int32_t* src,
++                 int64_t tokens, int64_t rows_total, size_t down_off, float* dm, bool allow_dm16, cudaStream_t cs) {
++    static const bool fuse_h = basalt::core::exp_flag("q8_fuse_h", 1) != 0;
++    static const bool dm16_on = basalt::core::exp_flag("q8_dm16", 1) != 0;
++    static const bool down64 = basalt::core::exp_flag("q8_down64", 0) != 0;
++    const bool dm16 = allow_dm16 && dm16_on;
++    const int n = t.n;
++    q8_moe::write_table(t, p.blobs, cs);
++    q8_moe::plan_blocks(bounds, n, p.blk_off, cs);
++    const int64_t blocks = q8_moe::max_blocks(max_rows, n);
++    q8_moe::Product gu;
++    gu.blobs = p.blobs;
++    gu.w_rows = 2 * FF;
++    gu.w_cols = N;
++    gu.n = n;
++    gu.act = p.xa;
++    gu.act_rows = tokens;
++    gu.bounds = bounds;
++    gu.blk_off = p.blk_off;
++    gu.blocks = blocks;
++    gu.ids = src;
++    if (fuse_h) {
++        gu.dst_q8 = p.ha;
++        gu.dst_q8_rows = rows_total;
++    } else {
++        gu.dst = p.hf;
++    }
++    gu.ld_dst = FF;
++    gu.swiglu = true;
++    q8_moe::run(gu, cs);
++    if (!fuse_h)
++        q8_moe::quantize_range(p.hf, FF, FF, p.ha, rows_total, bounds, bounds + n, max_rows, cs);
++    q8_moe::Product dn;
++    dn.blobs = p.blobs;
++    dn.w_off = down_off;
++    dn.w_rows = N;
++    dn.w_cols = FF;
++    dn.n = n;
++    dn.act = p.ha;
++    dn.act_rows = rows_total;
++    dn.bounds = bounds;
++    dn.blk_off = p.blk_off;
++    dn.blocks = blocks;
++    if (dm16) dn.dst_bf16 = reinterpret_cast<uint16_t*>(dm);
++    else dn.dst = dm;
++    dn.down64 = down64;
++    dn.ld_dst = N;
++    q8_moe::run(dn, cs);
++}
++
++}  // namespace
++
++bool Prefill::Run::Chunk::Experts::q8_flat() {
++    if (static bool said = false; !said) {
++        said = true;
++        basalt::log::info("basalt", "prompt experts on the Q8_0 tensor cores (GPU-grouped)");
++    }
++    const int E = (int) m.g->n_expert;
++    const Q8Ptrs p = q8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
++    q8_moe::quantize_tokens(m.mixed32(T, m.cs), T, N, N, p.xa, m.cs);
++    fused::group(m.ids, T * K, (int) K, E, p.grp, m.slot_dev, m.src_dev, m.cs);
++    const int32_t* off_dev = reinterpret_cast<const int32_t*>(p.grp) + E;
++    const auto& f = lay.fmt[(size_t) l];
++    const size_t per = (size_t) std::min<int>(q8_moe::kTableMax, std::max(1, m.ring / 3));
++    size_t k = seq_start[(size_t) l];
++    const size_t kend = seq_start[(size_t) l + 1];
++    for (int32_t e = 0; e < E;) {
++        q8_moe::BlobTable t;
++        const int32_t e0 = e;
++        const size_t k0 = k;
++        for (; e < E && e - e0 < q8_moe::kTableMax; ++e) {
++            if (k < kend && seq[k].e == e) {
++                if (k - k0 == per) break;
++                t.blob[e - e0] = m.stage_dev[k % (size_t) m.ring];
++                ++k;
++            } else {
++                const int32_t rs = m.host_res && m.cache ? m.host_res[(size_t) l * (size_t) E + (size_t) e] : -1;
++                if (rs < 0) {
++                    err = "prefill: an expert is neither resident nor streamed";
++                    return false;
++                }
++                t.blob[e - e0] = m.cache->device_slot(rs);
++                ++owner.stats_.experts_resident;
++            }
++        }
++        t.n = e - e0;
++        if (k > k0) {
++            wait_issued(k - 1);
++            cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
++        }
++        core::progress_beat();
++        q8_products(p, t, off_dev + e0, T * K, m.src_dev, T, T * K, f.down_off, m.Dm, true, m.cs);
++        if (k > k0) {
++            const int rel = (int) ((k - 1) % (size_t) m.ring);
++            cudaEventRecord(m.used[rel], m.cs);
++            for (size_t kk = k0; kk < k; ++kk) m.used_of[kk % (size_t) m.ring] = rel;
++            consumed = k;
++            give_back(consumed);
++        }
++    }
++    return true;
++}
++
++void Prefill::Run::Chunk::Experts::Group::q8_flush() {
++    if (fp4_n == 0) return;
++    if (gg_nslots > 0) cudaStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0);
++    const Q8Ptrs p = q8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
++    q8_moe::BlobTable t;
++    t.n = fp4_n;
++    for (int i = 0; i < fp4_n; ++i) t.blob[i] = fp4_blob[i];
++    const int64_t rows = m.bounds_host[fp4_j0 + (size_t) fp4_n] - m.bounds_host[fp4_j0];
++    q8_products(p, t, m.bounds_dev + fp4_j0, rows, m.src_dev, T, T * K, lay.fmt[(size_t) l].down_off, m.Dm, false, m.cs);
++    if (gg_nslots > 0) {
++        const int rel_slot = gg_slots[gg_nslots - 1];
++        cudaEventRecord(m.used[rel_slot], m.cs);
++        for (int i = 0; i < gg_nslots; ++i) m.used_of[gg_slots[i]] = rel_slot;
++        gg_nslots = 0;
++    }
++    fp4_n = 0;
++}
++
++bool Prefill::Run::Chunk::Experts::Group::compute_q8(size_t j, const uint8_t* blob_dev, int slot) {
++    if (fp4_n == 0) fp4_j0 = j;
++    fp4_blob[fp4_n++] = blob_dev;
++    if (slot >= 0) gg_slots[gg_nslots++] = slot;
++    if (!stream_all && j % MMQ_GROUP != MMQ_GROUP - 1 && j + 1 < order.size()) return true;
++    q8_flush();
++    return true;
++}
++
++}  // namespace basalt::prefill
+diff --git a/src/models/qwen4exp/prefill/experts.cpp b/src/models/qwen4exp/prefill/experts.cpp
+index 5df5388..9d3a5ef 100644
+--- a/src/models/qwen4exp/prefill/experts.cpp
++++ b/src/models/qwen4exp/prefill/experts.cpp
+@@ -16,6 +16,8 @@ bool Prefill::Run::Chunk::Experts::execute() {
+         if (!fp4_fused()) return false;
+     } else if (mx8_flat_l) {
+         if (!mx8_flat()) return false;
++    } else if (q8_flat_l) {
++        if (!q8_flat()) return false;
+     } else {
+         Group group(*this);
+         if (!group.execute()) {
+@@ -49,6 +51,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute(size_t j, const uint8_t* blob_
+         return false;
+     }
+     if (mx8_l) return compute_mx8(j, blob_dev, slot);
++    if (q8_l) return compute_q8(j, blob_dev, slot);
+     if (fp4_l) return compute_fp4(j, blob_dev, slot);
+     if (use_mmq) return compute_mmq(j, blob_dev, slot);
+     return compute_fp16(j, blob_dev, slot);
+diff --git a/src/models/qwen4exp/prefill/experts.hpp b/src/models/qwen4exp/prefill/experts.hpp
+index 89e0070..98f2a6d 100644
+--- a/src/models/qwen4exp/prefill/experts.hpp
++++ b/src/models/qwen4exp/prefill/experts.hpp
+@@ -28,6 +28,7 @@ struct Prefill::Run::Chunk::Experts {
+     bool fused();
+     bool fp4_fused();
+     bool mx8_flat();
++    bool q8_flat();
+     bool finish();
+     void wait_issued(size_t k) { chunk.wait_issued(k); }
+     void give_back(size_t upto) { chunk.give_back(upto); }
+@@ -110,6 +111,8 @@ struct Prefill::Run::Chunk::Experts {
+     // (expert_mx8.cpp); the streamed walk's layers grouped on the GPU with no host sync, like the flat NVFP4 path
+     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
+     const bool mx8_flat_l = mx8_l && stream_all && !ppc && fused::built();
++    const bool q8_l = mmq_plan().q8_any && mmq_plan().q8[(size_t) l];
++    const bool q8_flat_l = q8_l && stream_all && !ppc && fused::built();
+     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
+     // CPU share: this layer's CPU experts (rows [T * K - rows_cpu, T * K) of Dm) run on a thread that
+     // reads on_cpu, so the future (which waits for the thread) is declared after it
+@@ -133,10 +136,12 @@ struct Prefill::Run::Chunk::Experts::Group {
+     bool stage_one(size_t j);
+     void fp4_flush();
+     void mx8_flush();
++    void q8_flush();
+     void flush();
+     bool compute(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_fp4(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_mx8(size_t j, const uint8_t* blob_dev, int slot);
++    bool compute_q8(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_mmq(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
+     const uint8_t* resident_blob(size_t j);
+@@ -205,6 +210,7 @@ struct Prefill::Run::Chunk::Experts::Group {
+     decltype(Experts::mmq_ut)& mmq_ut = experts.mmq_ut;
+     decltype(Experts::fp4_l)& fp4_l = experts.fp4_l;
+     decltype(Experts::mx8_l)& mx8_l = experts.mx8_l;
++    decltype(Experts::q8_l)& q8_l = experts.q8_l;
+     decltype(Experts::fused_nat)& fused_nat = experts.fused_nat;
+     decltype(Experts::fused_l)& fused_l = experts.fused_l;
+     decltype(Experts::peer_now)& peer_now = experts.peer_now;
+@@ -237,12 +243,13 @@ struct Prefill::Run::Chunk::Experts::Group {
+     // wait and a record per expert would put a GPU bubble each on the compute stream.  The same bytes into the same group slots.  A ring
+     // entry the routing skipped inside an open group first gathers what the group holds so far
+     // (`flush`), so no more than a group's entries are ever held back from the issuer.
+-    const bool group_gather = stream_all && use_mmq && lay.native &&
++    const bool any_streamed = stream_all && (seq_start[(size_t) l] < seq_start[(size_t) l + 1]);
++    const bool group_gather = any_streamed && use_mmq && lay.native &&
+                               MMQ_GROUP <= mmq::kGatherGroupMax;
+     // The staged and resident walk's MMQ groups read their experts in place, through a table of matrix pointers
+     // (mmq::point_group), where no product reads a byte past a matrix's last row; a slot of the staging ring is given
+     // back after the group's down product.
+-    const bool in_place = use_mmq && !fp4_l && !stream_all && lay.native && MMQ_GROUP <= mmq::kGatherGroupMax &&
++    const bool in_place = use_mmq && !fp4_l && !any_streamed && lay.native && MMQ_GROUP <= mmq::kGatherGroupMax &&
+                           mmq::read_past_bytes(mmq_gt, N) == 0 && mmq::read_past_bytes(mmq_ut, N) == 0 &&
+                           mmq::read_past_bytes(mmq_dt, FF) == 0;
+     mmq::GatherGroup gg;
+diff --git a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+index 22db84c..234506a 100644
+--- a/src/models/qwen4exp/prefill/layout.cpp
++++ b/src/models/qwen4exp/prefill/layout.cpp
+@@ -23,6 +23,8 @@
+ #include "basalt/prefill/moe_mmq.hpp"
+ #include "basalt/prefill/moe_fp4.hpp"
+ #include "basalt/prefill/moe_mxfp8.hpp"
++#include "basalt/prefill/moe_q8_0.hpp"
++#include "basalt/core/diag.hpp"
+ #include "basalt/core/peer_experts.hpp"
+ #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+ #include "basalt/log.hpp"
+@@ -185,6 +187,14 @@ const MmqPlan& mmq_plan() {
+                 p.mx8_any = true;
+                 continue;
+             }
++            if (lay.native && gt == 8 && ut == 8 && dt == 8 && lay.fmt[(size_t) l].n_embd == plan_n &&
++                lay.fmt[(size_t) l].n_ff == plan_ff && (plan_n % 128 == 0) && (plan_ff % 128 == 0) &&
++                basalt::core::exp_flag("q8_moe", 1) != 0) {
++                if (p.q8.empty()) p.q8.assign(p.layer.size(), 0);
++                p.q8[(size_t) l] = 1;
++                p.q8_any = true;
++                continue;
++            }
+             if (!on) {   // no MMQ build: the FP16 path
+                 p.fallback = true;
+                 continue;
+@@ -322,12 +332,33 @@ Mx8Ptrs mx8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T) {
+     p.grp = gu;
+     return p;
+ }
++MoeBufs q8_bufs(size_t T, int64_t n_expert) {
++    const size_t hq = al256(q8_moe::act_bytes((int64_t) (T * K), FF)) + al256(q8_moe::kTableMax * sizeof(unsigned long long)) +
++                      al256((q8_moe::kTableMax + 1) * sizeof(int32_t));
++    return {(fused::group_bytes((int64_t) (T * K), (int) n_expert) + 3) / 4, T * K * FF,
++            al256(q8_moe::act_bytes((int64_t) T, N)), hq};
++}
++Q8Ptrs q8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T) {
++    Q8Ptrs p;
++    p.xa = xq;
++    p.hf = h;
++    p.ha = hq;
++    uint8_t* t = (uint8_t*) hq + al256(q8_moe::act_bytes(T * K, FF));
++    p.blobs = (unsigned long long*) t;
++    p.blk_off = (int32_t*) (t + al256(q8_moe::kTableMax * sizeof(unsigned long long)));
++    p.grp = gu;
++    return p;
++}
+ MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
+     MoeBufs b = moe_bufs_mmq(T, n_expert, fused, fp4_fused);
+     if (mmq_plan().mx8_any) {
+         const MoeBufs x = mx8_bufs(T, n_expert);
+         b = {std::max(b.gu, x.gu), std::max(b.h, x.h), std::max(b.xq, x.xq), std::max(b.hq, x.hq)};
+     }
++    if (mmq_plan().q8_any) {
++        const MoeBufs x = q8_bufs(T, n_expert);
++        b = {std::max(b.gu, x.gu), std::max(b.h, x.h), std::max(b.xq, x.xq), std::max(b.hq, x.hq)};
++    }
+     return b;
+ }
+ Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t /*n_expert*/) {
+@@ -369,7 +400,7 @@ uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
+     if (mp.fallback) a.take<uint16_t>(T * K * FF, ok);
+     a.take<float>(dm_floats(T, fp4_fused), ok); a.take<uint16_t>(T * SFF, ok);
+     a.take<uint16_t>(T * SFF, ok); a.take<uint16_t>(T * N, ok); a.take<float>(T, ok);
+-    if (mp.any || mp.mx8_any) {
++    if (mp.any || mp.mx8_any || mp.q8_any) {
+         a.take<uint8_t>(mb.xq, ok);
+         a.take<float>(mb.h, ok);
+         a.take<uint8_t>(mb.hq, ok);
+@@ -476,7 +507,7 @@ bool Prefill::carve(size_t T, void* alloc) {
+         m.Dm = c.take<float>(dm_floats(T, fp4_fz), ok);
+         m.sgate = c.take<uint16_t>(T * SFF, ok); m.sup = c.take<uint16_t>(T * SFF, ok);
+         m.shared = c.take<uint16_t>(T * N, ok); m.sg = c.take<float>(T, ok);
+-        if (mp.any || mp.mx8_any) {
++        if (mp.any || mp.mx8_any || mp.q8_any) {
+             m.Xq = c.take<uint8_t>(mb.xq, ok);
+             m.H = c.take<float>(mb.h, ok);
+             m.Hq = c.take<uint8_t>(mb.hq, ok);
+@@ -484,7 +515,7 @@ bool Prefill::carve(size_t T, void* alloc) {
+         if (base == nullptr) ok = false;
+     }
+     for (int i = 0; i < DQ; ++i) { m.dq_gu[i] = o.take<uint16_t>(2 * FF * N, ok); m.dq_d[i] = o.take<uint16_t>(N * FF, ok); }
+-    if (mmq_plan().any || mmq_plan().mx8_any) {
++    if (mmq_plan().any || mmq_plan().mx8_any || mmq_plan().q8_any) {
+         const MmqPlan& mp = mmq_plan();
+         m.ids_identity = o.take<int32_t>(T * K, ok);
+         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
+@@ -579,7 +610,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
+                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
+                                        hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)))}), ok);
+     for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(2 * FF * N, ok); o.take<uint16_t>(N * FF, ok); }
+-    if (mmq_plan().any || mmq_plan().mx8_any) {
++    if (mmq_plan().any || mmq_plan().mx8_any || mmq_plan().q8_any) {
+         const MmqPlan& mp = mmq_plan();
+         o.take<int32_t>(T * K, ok);
+         o.take<int32_t>((size_t) (2 * (g.n_expert + g.n_expert / MMQ_GROUP + 2)), ok);
+diff --git a/src/models/qwen4exp/prefill/layout.hpp b/src/models/qwen4exp/prefill/layout.hpp
+index a8c52ac..dfdb1bd 100644
+--- a/src/models/qwen4exp/prefill/layout.hpp
++++ b/src/models/qwen4exp/prefill/layout.hpp
+@@ -59,6 +59,9 @@ struct MmqPlan {
+     // MXFP8 experts at N x FF (gate, up and down): the FP8 block-scaled tensor cores at every chunk size (expert_mx8.cpp)
+     bool mx8_any = false;
+     std::vector<char> mx8;                     // per layer
++    // Q8_0 experts at N x FF: Blackwell INT8 tensor cores (expert_q8.cpp)
++    bool q8_any = false;
++    std::vector<char> q8;                      // per layer
+ };
+ 
+ // A chunk shorter than this leaves most expert tiles nearly empty and the per-expert launches dominate: MMQ is faster.
+@@ -97,6 +100,16 @@ struct Mx8Ptrs {
+ };
+ Mx8Ptrs mx8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T);
+ 
++struct Q8Ptrs {
++    void* xa;
++    float* hf;
++    void* ha;
++    unsigned long long* blobs;
++    int32_t* blk_off;
++    void* grp;
++};
++Q8Ptrs q8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T);
++
+ const MmqPlan& mmq_plan();
+ float* grp_scales(uint8_t* grp_d);
+ void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
+diff --git a/src/models/qwen4exp/prefill/peer.cpp b/src/models/qwen4exp/prefill/peer.cpp
+index a037ff6..c4a6dc4 100644
+--- a/src/models/qwen4exp/prefill/peer.cpp
++++ b/src/models/qwen4exp/prefill/peer.cpp
+@@ -86,7 +86,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
+     // through host staging (cudaMemcpyPeerAsync) and the streamed ring stays off.
+     if (!mmq_plan().any) {
+         m.pp.reset();
+-        if (mmq_plan().mx8_any) return true;   // MXFP8 runs on CUDA0, reading peer/RAM blobs via staging
++        if (mmq_plan().mx8_any || mmq_plan().q8_any) return true;   // MXFP8 runs on CUDA0, reading peer/RAM blobs via staging
+         err = "prefill peer: needs the MMQ prompt path";
+         return false;
+     }
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index 9cc857b..8099f21 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -163,10 +163,11 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
+   src/models/qwen4exp/prefill/expert_mmq.cpp
+   src/models/qwen4exp/prefill/expert_fp4.cpp
+   src/models/qwen4exp/prefill/expert_mx8.cpp
++  src/models/qwen4exp/prefill/expert_q8.cpp
+   src/models/qwen4exp/prefill/expert_fp16.cpp
+   src/models/qwen4exp/prefill/peer_experts.cpp
+   src/models/qwen4exp/prefill/expert_stream.cpp
+   src/models/qwen4exp/prefill/combine.cpp
+   src/models/qwen4exp/prefill/handoff.cpp)
+ target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+-target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
++target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 prefill_q8_moe ${_gpu_blas_target} CUDA::cublasLt ${_gpu_runtime_target})
+diff --git a/src/models/qwen4exp/serve/session.cpp b/src/models/qwen4exp/serve/session.cpp
+index 143e82b..f0bb813 100644
+--- a/src/models/qwen4exp/serve/session.cpp
++++ b/src/models/qwen4exp/serve/session.cpp
+@@ -4,6 +4,7 @@
+ #include "basalt/log.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "session.hpp"
++#include <algorithm>
+ #include <utility>
+ 
+ namespace basalt::models::qwen4exp::serve {
+@@ -450,7 +451,25 @@ int Session::own_window(const float* chance, int n) const {
+     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
+     // DMTP has already paid for both T1 and the parallel block. Keep more of
+     // that block when the extra verification rows cost less than another round.
+-    const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th();
++    // Context- & concurrency-aware dynamic cum_scale (default on unless explicit --exp cum_scale is set):
++    // aggressive (0.70) at low/medium KV load (<=24K), smoothly relaxing to 1.00 at high KV load (>=48K, e.g., 128K solo or c=8 p=8K).
++    static const bool explicit_cum = basalt::core::exp_flag("cum_scale", -1.0) > 0.0;
++    static const bool cum_dyn = !explicit_cum && (basalt::core::exp_flag("cum_dyn", 1) != 0);
++    static const float cum_lo = (float) basalt::core::exp_flag("cum_dyn_lo", 0.70);
++    static const float cum_hi = (float) basalt::core::exp_flag("cum_dyn_hi", 1.00);
++    static const int64_t ctx_lo = (int64_t) basalt::core::exp_flag("cum_dyn_ctx_lo", 24576);
++    static const int64_t ctx_hi = (int64_t) basalt::core::exp_flag("cum_dyn_ctx_hi", 49152);
++    float dyn_scale = 1.0f;
++    if (cum_dyn) {
++        const int64_t pos = solo_now() ? e_.solo_pos_ : pos0_;
++        const int running = std::max(1, e_.slots_running_);
++        const int64_t ctx_load = pos * (int64_t) running;
++        const float t = ctx_hi > ctx_lo
++                            ? std::clamp((float) (ctx_load - ctx_lo) / (float) (ctx_hi - ctx_lo), 0.0f, 1.0f)
++                            : (ctx_load >= ctx_hi ? 1.0f : 0.0f);
++        dyn_scale = cum_lo + (cum_hi - cum_lo) * t;
++    }
++    const float threshold = (e_.dm_on ? 0.65f * cum.th() : cum.th()) * dyn_scale;
+     while (T < cap && T - 1 < n && basalt::core::draft_keep(cum.table, chance, T - 1, threshold)) ++T;
+     return T;
+ }
+diff --git a/src/prefill/moe_q8_0.cu b/src/prefill/moe_q8_0.cu
+new file mode 100644
+index 0000000..aeb690a
+--- /dev/null
++++ b/src/prefill/moe_q8_0.cu
+@@ -0,0 +1,830 @@
++// src/prefill/moe_q8_0.cu - see include/basalt/prefill/moe_q8_0.hpp.
++#include "basalt/prefill/moe_q8_0.hpp"
++
++#include <cuda_bf16.h>
++#include <cuda_fp16.h>
++#include <cuda_runtime.h>
++
++#include <atomic>
++#include <cstdlib>
++
++#include "basalt/log.hpp"
++
++namespace basalt::prefill::q8_moe {
++namespace {
++
++constexpr int kTileTokens = 64;
++constexpr int kBlockTiles = 2;
++constexpr int kBT = kBlockTiles * kTileTokens;   // 128 tokens per CTA
++constexpr int kBR = 128;                         // 128 weight rows per CTA (64 gate + 64 up for SWIGLU)
++constexpr int kBK = 128;                         // 128 K per stage (= 4 x block_q8_0 = 4 x k32 MMA)
++constexpr int kThreads = 256;                    // 8 warps: 2 (tokens) x 4 (weight rows)
++constexpr int kNS = 2;                           // double-buffered cp.async stages
++constexpr int kQ80Bytes = 34;                    // sizeof(block_q8_0): 2B fp16 d + 32B int8 qs
++constexpr int kBlockBytes = 4 * kQ80Bytes;       // 136 bytes per 128 K values (8-byte aligned)
++constexpr int kBRowStride = 144;                 // 16B-aligned staging per weight row (covers pad 8 + 136)
++constexpr int kACodeBytes = kBT * kBK;           // 16384 B
++constexpr int kAScaleBytes = kBT * 4 * 4;        // 2048 B (4 FP32 scales per row)
++constexpr int kAStage = kACodeBytes + kAScaleBytes;   // 18432 B
++constexpr int kBStage = kBR * kBRowStride;       // 18432 B
++constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 73728 B (< 99 KiB)
++
++void ck(const char* what) {
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) {
++        basalt::log::error("basalt", "prefill q8_moe: %s: %s", what, cudaGetErrorString(e));
++        std::exit(1);
++    }
++}
++
++size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15u) & ~(size_t) 15u; }
++
++__device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
++__device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
++    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
++                 : "=r"(r0), "=r"(r1), "=r"(r2), "=r"(r3) : "r"(addr));
++}
++__device__ __forceinline__ void cp_async8(void* dst, const void* src) {
++    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;\n" ::"r"(smem_addr(dst)), "l"(src));
++}
++__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
++}
++__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
++template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
++__device__ __forceinline__ int swa(int rr, int lb) { return rr * kBK + (lb ^ ((rr & 7) << 4)); }
++
++__device__ __forceinline__ unsigned load_u32_b2(const uint8_t* p) {
++    const uint16_t lo = *reinterpret_cast<const uint16_t*>(p);
++    const uint16_t hi = *reinterpret_cast<const uint16_t*>(p + 2);
++    return (unsigned) lo | ((unsigned) hi << 16);
++}
++
++__device__ __forceinline__ void mma_s8(int& c0, int& c1, int& c2, int& c3,
++                                       unsigned a0, unsigned a1, unsigned a2, unsigned a3,
++                                       unsigned b0, unsigned b1) {
++    int z = 0;
++    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
++        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
++        : "=r"(c0), "=r"(c1), "=r"(c2), "=r"(c3)
++        : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(z), "r"(z), "r"(z), "r"(z));
++}
++
++// ---------------------------------------------------------------------------------------- planning & quantizer
++
++__global__ void plan_blocks_kernel(const int32_t* __restrict__ bounds, int n, int32_t* __restrict__ blk_off) {
++    __shared__ int32_t bs[1024];
++    const int j = threadIdx.x;
++    const int cnt = j < n ? bounds[j + 1] - bounds[j] : 0;
++    bs[j] = (cnt + kBT - 1) / kBT;
++    __syncthreads();
++    for (int o = 1; o < (int) blockDim.x; o <<= 1) {
++        const int32_t v = j >= o ? bs[j - o] : 0;
++        __syncthreads();
++        bs[j] += v;
++        __syncthreads();
++    }
++    if (j < n) blk_off[j + 1] = bs[j];
++    if (j == 0) blk_off[0] = 0;
++}
++
++__device__ __forceinline__ float fast_tanh(float x) {
++    float r;
++    asm("tanh.approx.f32 %0, %1;" : "=f"(r) : "f"(x));
++    return r;
++}
++
++__device__ __forceinline__ float fast_sigmoid(float x) {
++    float t, e, d, r;
++    asm("mul.rn.ftz.f32 %0, %1, 0fBFB8AA3B;" : "=f"(t) : "f"(x));
++    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(e) : "f"(t));
++    asm("add.rn.ftz.f32 %0, %1, 0f3F800000;" : "=f"(d) : "f"(e));
++    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(d));
++    return r;
++}
++
++__device__ __forceinline__ float gelu_tanh(float g) {
++    return 0.5f * g * (1.0f + tanhf(0.7978845608028654f * (g + 0.044715f * g * g * g)));
++}
++
++__device__ __forceinline__ uint32_t pack_s8x4(float a, float b, float c, float d, float inv) {
++    auto q1 = [&](float v) -> uint32_t {
++        int iq = __float2int_rn(v * inv);
++        iq = iq < -127 ? -127 : (iq > 127 ? 127 : iq);
++        return (uint32_t) (uint8_t) (int8_t) iq;
++    };
++    return q1(a) | (q1(b) << 8) | (q1(c) << 16) | (q1(d) << 24);
++}
++
++// One warp processes 128 contiguous elements (four 32-element blocks): symmetric int8 [-127, 127], FP32 scales.
++template <typename T>
++__global__ void quantize_q8_0_kernel(const T* __restrict__ x, int64_t rows, int64_t cols, int64_t ld,
++                                     int8_t* __restrict__ codes, float* __restrict__ scales,
++                                     const int32_t* __restrict__ first, const int32_t* __restrict__ end) {
++    const int gpr = (int) (cols >> 7);   // 128-element groups per row
++    const int64_t r = (int64_t) blockIdx.x + (first ? (int64_t) *first : 0);
++    const int g = (int) blockIdx.y * (blockDim.x >> 5) + (int) (threadIdx.x >> 5);
++    if (r >= (end ? (int64_t) *end : rows) || g >= gpr) return;
++    const int lane = threadIdx.x & 31;
++    const int col = (g << 7) + (lane << 2);
++
++    float4 v;
++    if constexpr (sizeof(T) == 4) {
++        v = *reinterpret_cast<const float4*>(x + r * ld + col);
++    } else {
++        const uint2 raw = *reinterpret_cast<const uint2*>(x + r * ld + col);
++        const float2 lo = __half22float2(*reinterpret_cast<const __half2*>(&raw.x));
++        const float2 hi = __half22float2(*reinterpret_cast<const __half2*>(&raw.y));
++        v = make_float4(lo.x, lo.y, hi.x, hi.y);
++    }
++
++    float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++#pragma unroll
++    for (int m = 4; m >= 1; m >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, m));
++
++    const float d = amax * (1.0f / 127.0f);
++    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
++    *reinterpret_cast<uint32_t*>(codes + r * cols + col) = pack_s8x4(v.x, v.y, v.z, v.w, inv);
++
++    const float s0 = __shfl_sync(0xffffffffu, d, 0);
++    const float s1 = __shfl_sync(0xffffffffu, d, 8);
++    const float s2 = __shfl_sync(0xffffffffu, d, 16);
++    const float s3 = __shfl_sync(0xffffffffu, d, 24);
++    if (lane == 0) {
++        *reinterpret_cast<float4*>(scales + r * (cols >> 5) + (g << 2)) = make_float4(s0, s1, s2, s3);
++    }
++}
++
++// ---------------------------------------------------------------------------------------- GEMM
++
++struct GemmArgs {
++    const uint8_t* base;
++    const unsigned long long* blobs;
++    size_t stride, w_off;
++    const int8_t* a_codes;
++    const float* a_scales;
++    const int32_t *bounds, *blk_off, *ids, *dst_ids;
++    float* dst;
++    uint16_t* dst_f16;
++    uint16_t* dst_bf16;
++    int8_t* dst_q8_codes;
++    float* dst_q8_scales;
++    int64_t ld_dst;
++    int n, w_cols, half;
++    float gate_softcap, up_softcap;
++    bool gelu;
++};
++
++template <bool SWIGLU>
++__device__ __forceinline__ int b_row(int rb, int sr, int half) {
++    return SWIGLU ? (sr < 64 ? rb * 64 + sr : half + rb * 64 + (sr - 64)) : rb * kBR + sr;
++}
++template <bool SWIGLU>
++__device__ __forceinline__ int b_tile_row(int warp_n, int r) {
++    return SWIGLU ? (r < 2 ? warp_n * 16 + r * 8 : 64 + warp_n * 16 + (r - 2) * 8) : warp_n * 32 + r * 8;
++}
++
++template <bool GATHER, bool SWIGLU>
++__device__ __forceinline__ void load_stage(int stage, int kt, uint8_t* smem, const int32_t* tok_s, int ntiles,
++                                           int brow0, int cnt, int first, const int8_t* a_codes,
++                                           const float* a_scales, int w_cols, const uint8_t* w_src,
++                                           size_t row_bytes, int rb, int half) {
++    uint8_t* as = smem + stage * kAStage;
++    uint8_t* bs = smem + kNS * kAStage + stage * kBStage;
++    const int n_rows = ntiles * kTileTokens;
++    for (int i = threadIdx.x; i < n_rows * 8; i += kThreads) {
++        const int r = i >> 3, q = i & 7;
++        const int src_row = GATHER ? tok_s[r] : (brow0 + (first + r < cnt ? r : 0));
++        cp_async16(as + swa(r, q << 4), a_codes + (size_t) src_row * (size_t) w_cols + (size_t) kt * kBK + (q << 4));
++    }
++    if ((int) threadIdx.x < n_rows) {
++        const int r = threadIdx.x;
++        const int src_row = GATHER ? tok_s[r] : (brow0 + (first + r < cnt ? r : 0));
++        cp_async16(as + kACodeBytes + r * 16, a_scales + (size_t) src_row * (size_t) (w_cols >> 5) + (size_t) kt * 4);
++    }
++    // Load exact 136 bytes per row (4 block_q8_0) without reading past [src, src + 136).
++    for (int i = threadIdx.x; i < kBR * 9; i += kThreads) {
++        const int row = i / 9, part = i - row * 9;
++        const uint8_t* src = w_src + (size_t) b_row<SWIGLU>(rb, row, half) * row_bytes + (size_t) kt * kBlockBytes;
++        const uintptr_t mis16 = reinterpret_cast<uintptr_t>(src) & 15u;
++        uint8_t* row_dst = bs + row * kBRowStride;
++        if (mis16 == 0u) {
++            if (part < 8) cp_async16(row_dst + part * 16, src + part * 16);
++            else cp_async8(row_dst + 128, src + 128);
++        } else {
++            // mis16 == 8u (guaranteed since kBlockBytes and row_bytes are multiples of 8).
++            if (part == 0) cp_async8(row_dst + 8, src);
++            else cp_async16(row_dst + part * 16, src + part * 16 - 8);
++        }
++    }
++}
++
++template <bool GATHER, bool SWIGLU>
++__global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
++    extern __shared__ __align__(1024) uint8_t smem[];
++    __shared__ int32_t tok_s[kBT];
++
++    const int y = blockIdx.y;
++    if (y >= a.blk_off[a.n]) return;
++    int lo = 0, hi = a.n;
++    while (hi - lo > 1) {
++        const int mid = (lo + hi) >> 1;
++        if (a.blk_off[mid] <= y) lo = mid; else hi = mid;
++    }
++    const int j = lo;
++    const int tp = y - a.blk_off[lo];
++    const int rb = blockIdx.x;
++    const int cnt = a.bounds[j + 1] - a.bounds[j];
++    const int first = tp * kBT;
++    if (first >= cnt) return;
++    const int ntiles = min(kBlockTiles, (cnt - first + kTileTokens - 1) / kTileTokens);
++    const int nkt = a.w_cols / kBK;
++    const size_t row_bytes = (size_t) nkt * kBlockBytes;
++    const uint8_t* w_src = (a.blobs ? (const uint8_t*) a.blobs[j] : a.base + (size_t) j * a.stride) + a.w_off;
++    const int brow0 = a.bounds[j] + first;
++
++    if constexpr (GATHER) {
++        if ((int) threadIdx.x < ntiles * kTileTokens)
++            tok_s[threadIdx.x] = a.ids[brow0 + (first + (int) threadIdx.x < cnt ? (int) threadIdx.x : 0)];
++        __syncthreads();
++    }
++
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    const int warp_m = warp >> 2, warp_n = warp & 3;   // 2 token tiles x 4 row quarters
++    const bool live = warp_m < ntiles;
++    const int group = lane >> 2, tig = lane & 3;
++    const int a_row = (lane & 7) + (((lane >> 3) & 1) << 3);
++    const int a_col = ((lane >> 4) & 1) * 16;
++
++    unsigned b_base_mod16[4];
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
++        const uint8_t* base_row = w_src + (size_t) b_row<SWIGLU>(rb, sr, a.half) * row_bytes;
++        b_base_mod16[r] = (unsigned) (reinterpret_cast<uintptr_t>(base_row) & 15u);
++    }
++
++    float acc[4][4][4] = {};
++
++    if (0 < nkt)
++        load_stage<GATHER, SWIGLU>(0, 0, smem, tok_s, ntiles, brow0, cnt, first, a.a_codes, a.a_scales, a.w_cols,
++                                   w_src, row_bytes, rb, a.half);
++    cp_commit();
++
++    for (int kt = 0; kt < nkt; ++kt) {
++        if (kt + 1 < nkt)
++            load_stage<GATHER, SWIGLU>((kt + 1) & 1, kt + 1, smem, tok_s, ntiles, brow0, cnt, first, a.a_codes,
++                                       a.a_scales, a.w_cols, w_src, row_bytes, rb, a.half);
++        cp_commit();
++        cp_wait<1>();
++        __syncthreads();
++
++        if (live) {
++            const int st = kt & 1;
++            const uint8_t* as = smem + st * kAStage;
++            const uint8_t* bs = smem + kNS * kAStage + st * kBStage;
++            const float* asc = reinterpret_cast<const float*>(as + kACodeBytes);
++
++            float4 sfa[4];
++#pragma unroll
++            for (int mt = 0; mt < 4; ++mt) {
++                const float* rp = asc + (warp_m * 64 + mt * 16 + group) * 4;
++                sfa[mt] = make_float4(rp[0], rp[1], rp[2], rp[3]);
++            }
++            const float* rp_hi[4];
++#pragma unroll
++            for (int mt = 0; mt < 4; ++mt) rp_hi[mt] = asc + (warp_m * 64 + mt * 16 + group + 8) * 4;
++            float4 sfa_hi[4];
++#pragma unroll
++            for (int mt = 0; mt < 4; ++mt) {
++                sfa_hi[mt] = make_float4(rp_hi[mt][0], rp_hi[mt][1], rp_hi[mt][2], rp_hi[mt][3]);
++            }
++
++            const uint8_t* bp[4];
++            const unsigned kt_pad = (unsigned) (kt * kBlockBytes);
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const int sr = b_tile_row<SWIGLU>(warp_n, r) + group;
++                const int pad = (int) ((b_base_mod16[r] + kt_pad) & 15u);
++                bp[r] = bs + sr * kBRowStride + pad;
++            }
++
++            auto step = [&]<int KS>() {
++                unsigned af[4][4];
++#pragma unroll
++                for (int mt = 0; mt < 4; ++mt)
++                    ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
++                          smem_addr(as + swa(warp_m * 64 + mt * 16 + a_row, KS * 32 + a_col)));
++
++                float da0[4], da1[4];
++#pragma unroll
++                for (int mt = 0; mt < 4; ++mt) {
++                    if constexpr (KS == 0) { da0[mt] = sfa[mt].x; da1[mt] = sfa_hi[mt].x; }
++                    else if constexpr (KS == 1) { da0[mt] = sfa[mt].y; da1[mt] = sfa_hi[mt].y; }
++                    else if constexpr (KS == 2) { da0[mt] = sfa[mt].z; da1[mt] = sfa_hi[mt].z; }
++                    else { da0[mt] = sfa[mt].w; da1[mt] = sfa_hi[mt].w; }
++                }
++
++#pragma unroll
++                for (int r = 0; r < 4; ++r) {
++                    const uint8_t* blk = bp[r] + KS * kQ80Bytes;
++                    const float db_own = __half2float(*reinterpret_cast<const __half*>(blk));
++                    const float db0 = __shfl_sync(0xffffffffu, db_own, (2 * tig) * 4);
++                    const float db1 = __shfl_sync(0xffffffffu, db_own, (2 * tig + 1) * 4);
++                    const uint8_t* q = blk + 2;
++                    unsigned b0, b1;
++                    if constexpr ((KS & 1) == 0) {
++                        b0 = load_u32_b2(q + 4 * tig);
++                        b1 = load_u32_b2(q + 16 + 4 * tig);
++                    } else {
++                        b0 = *reinterpret_cast<const unsigned*>(q + 4 * tig);
++                        b1 = *reinterpret_cast<const unsigned*>(q + 16 + 4 * tig);
++                    }
++#pragma unroll
++                    for (int mt = 0; mt < 4; ++mt) {
++                        int c0, c1, c2i, c3;
++                        mma_s8(c0, c1, c2i, c3, af[mt][0], af[mt][1], af[mt][2], af[mt][3], b0, b1);
++                        acc[mt][r][0] = fmaf((float) c0, da0[mt] * db0, acc[mt][r][0]);
++                        acc[mt][r][1] = fmaf((float) c1, da0[mt] * db1, acc[mt][r][1]);
++                        acc[mt][r][2] = fmaf((float) c2i, da1[mt] * db0, acc[mt][r][2]);
++                        acc[mt][r][3] = fmaf((float) c3, da1[mt] * db1, acc[mt][r][3]);
++                    }
++                }
++            };
++            step.template operator()<0>();
++            step.template operator()<1>();
++            step.template operator()<2>();
++            step.template operator()<3>();
++        }
++        __syncthreads();
++    }
++    cp_wait<0>();
++
++    if constexpr (SWIGLU) {
++        if (a.dst_q8_codes != nullptr) {
++            __syncthreads();
++            float* s_h = reinterpret_cast<float*>(smem);
++            if (live) {
++                const bool scg = a.gate_softcap > 0.0f, scu = a.up_softcap > 0.0f;
++                const float cg = a.gate_softcap, cu = a.up_softcap;
++                const float inv_cg = scg ? 1.0f / cg : 0.0f, inv_cu = scu ? 1.0f / cu : 0.0f;
++                const int base_m = warp_m * 64 + group;
++#pragma unroll
++                for (int mt = 0; mt < 4; ++mt) {
++#pragma unroll
++                    for (int h = 0; h < 2; ++h) {
++                        const int lr = base_m + mt * 16 + h * 8;
++                        if (first + lr >= cnt) continue;
++#pragma unroll
++                        for (int r = 0; r < 2; ++r) {
++                            const int lc = warp_n * 16 + r * 8 + 2 * tig;
++                            const float g0 = acc[mt][r][2 * h], g1 = acc[mt][r][2 * h + 1];
++                            const float u0 = acc[mt][r + 2][2 * h], u1 = acc[mt][r + 2][2 * h + 1];
++                            float v0, v1;
++                            if (a.gelu) {
++                                v0 = __fmul_rn(gelu_tanh(g0), u0);
++                                v1 = __fmul_rn(gelu_tanh(g1), u1);
++                            } else {
++                                const float gc0 = scg ? cg * fast_tanh(g0 * inv_cg) : g0;
++                                const float gc1 = scg ? cg * fast_tanh(g1 * inv_cg) : g1;
++                                const float uc0 = scu ? cu * fast_tanh(u0 * inv_cu) : u0;
++                                const float uc1 = scu ? cu * fast_tanh(u1 * inv_cu) : u1;
++                                v0 = __fmul_rn(__fmul_rn(gc0, fast_sigmoid(g0)), uc0);
++                                v1 = __fmul_rn(__fmul_rn(gc1, fast_sigmoid(g1)), uc1);
++                            }
++                            *reinterpret_cast<float2*>(s_h + lr * 68 + lc) = make_float2(v0, v1);
++                        }
++                    }
++                }
++            }
++            __syncthreads();
++            const int grp8 = threadIdx.x >> 3, sub = threadIdx.x & 7;
++            const int rows_here = min(kBT, cnt - first);
++            const int n_qblk = rows_here * 2;
++            for (int qb = grp8; qb < n_qblk; qb += (kThreads >> 3)) {
++                const int lr = qb >> 1, bq = qb & 1;
++                const float4 v = *reinterpret_cast<const float4*>(s_h + lr * 68 + bq * 32 + sub * 4);
++                float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++#pragma unroll
++                for (int m = 4; m >= 1; m >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, m));
++                const float d = amax * (1.0f / 127.0f);
++                const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
++                const int64_t out_row = a.dst_ids ? (int64_t) a.dst_ids[brow0 + lr] : (int64_t) (brow0 + lr);
++                const int col4 = rb * 64 + bq * 32 + sub * 4;
++                *reinterpret_cast<uint32_t*>(a.dst_q8_codes + out_row * a.half + col4) = pack_s8x4(v.x, v.y, v.z, v.w, inv);
++                if (sub == 0)
++                    *reinterpret_cast<float*>(a.dst_q8_scales + out_row * (a.half >> 5) + (col4 >> 5)) = d;
++            }
++            return;
++        }
++    }
++
++    if (!live) return;
++
++    const int base_m = warp_m * 64 + group;
++    if constexpr (SWIGLU) {
++        const bool scg = a.gate_softcap > 0.0f, scu = a.up_softcap > 0.0f;
++        const float cg = a.gate_softcap, cu = a.up_softcap;
++        const float inv_cg = scg ? 1.0f / cg : 0.0f, inv_cu = scu ? 1.0f / cu : 0.0f;
++#pragma unroll
++        for (int mt = 0; mt < 4; ++mt) {
++#pragma unroll
++            for (int h = 0; h < 2; ++h) {
++                const int lr = base_m + mt * 16 + h * 8;
++                if (first + lr >= cnt) continue;
++                const int64_t out_row = a.dst_ids ? (int64_t) a.dst_ids[brow0 + lr] : (int64_t) (brow0 + lr);
++#pragma unroll
++                for (int r = 0; r < 2; ++r) {
++                    const int col = rb * 64 + warp_n * 16 + r * 8 + 2 * tig;
++                    const float g0 = acc[mt][r][2 * h], g1 = acc[mt][r][2 * h + 1];
++                    const float u0 = acc[mt][r + 2][2 * h], u1 = acc[mt][r + 2][2 * h + 1];
++                    float v0, v1;
++                    if (a.gelu) {
++                        v0 = __fmul_rn(gelu_tanh(g0), u0);
++                        v1 = __fmul_rn(gelu_tanh(g1), u1);
++                    } else {
++                        const float gc0 = scg ? cg * fast_tanh(g0 * inv_cg) : g0;
++                        const float gc1 = scg ? cg * fast_tanh(g1 * inv_cg) : g1;
++                        const float uc0 = scu ? cu * fast_tanh(u0 * inv_cu) : u0;
++                        const float uc1 = scu ? cu * fast_tanh(u1 * inv_cu) : u1;
++                        v0 = __fmul_rn(__fmul_rn(gc0, fast_sigmoid(g0)), uc0);
++                        v1 = __fmul_rn(__fmul_rn(gc1, fast_sigmoid(g1)), uc1);
++                    }
++                    if (a.dst_bf16)
++                        *reinterpret_cast<__nv_bfloat162*>(a.dst_bf16 + out_row * a.ld_dst + col) = __floats2bfloat162_rn(v0, v1);
++                    else if (a.dst_f16)
++                        *reinterpret_cast<__half2*>(a.dst_f16 + out_row * a.ld_dst + col) = __floats2half2_rn(v0, v1);
++                    else
++                        *reinterpret_cast<float2*>(a.dst + out_row * a.ld_dst + col) = make_float2(v0, v1);
++                }
++            }
++        }
++    } else {
++#pragma unroll
++        for (int mt = 0; mt < 4; ++mt) {
++#pragma unroll
++            for (int h = 0; h < 2; ++h) {
++                const int lr = base_m + mt * 16 + h * 8;
++                if (first + lr >= cnt) continue;
++                const int64_t out_row = a.dst_ids ? (int64_t) a.dst_ids[brow0 + lr] : (int64_t) (brow0 + lr);
++#pragma unroll
++                for (int r = 0; r < 4; ++r) {
++                    const int col = rb * kBR + warp_n * 32 + r * 8 + 2 * tig;
++                    const float v0 = acc[mt][r][2 * h], v1 = acc[mt][r][2 * h + 1];
++                    if (a.dst_bf16)
++                        *reinterpret_cast<__nv_bfloat162*>(a.dst_bf16 + out_row * a.ld_dst + col) = __floats2bfloat162_rn(v0, v1);
++                    else if (a.dst_f16)
++                        *reinterpret_cast<__half2*>(a.dst_f16 + out_row * a.ld_dst + col) = __floats2half2_rn(v0, v1);
++                    else
++                        *reinterpret_cast<float2*>(a.dst + out_row * a.ld_dst + col) = make_float2(v0, v1);
++                }
++            }
++        }
++    }
++}
++
++// 64x64 (32 tokens x 32 cols per warp, 4 warps = 128 threads, 36 KiB SMEM -> >=2 CTAs/SM) down kernel (!SWIGLU).
++constexpr int kBT64 = 64;
++constexpr int kBR64 = 64;
++constexpr int kThreads64 = 128;
++constexpr int kACode64 = kBT64 * kBK;         // 8192 B
++constexpr int kAScale64 = kBT64 * 4 * 4;      // 1024 B
++constexpr int kAStage64 = kACode64 + kAScale64;   // 9216 B
++constexpr int kBStage64 = kBR64 * kBRowStride;    // 9216 B
++constexpr int kSmem64 = kNS * (kAStage64 + kBStage64);   // 36864 B
++
++template <bool GATHER>
++__global__ __launch_bounds__(kThreads64, 2) void gemm_down_64x64_kernel(const GemmArgs a) {
++    extern __shared__ __align__(1024) uint8_t smem[];
++    __shared__ int32_t tok_s[kBT64];
++
++    const int y = blockIdx.y >> 1;
++    const int half_t = blockIdx.y & 1;
++    if (y >= a.blk_off[a.n]) return;
++    int lo = 0, hi = a.n;
++    while (hi - lo > 1) {
++        const int mid = (lo + hi) >> 1;
++        if (a.blk_off[mid] <= y) lo = mid; else hi = mid;
++    }
++    const int j = lo;
++    const int tp = y - a.blk_off[lo];
++    const int rb = blockIdx.x;
++    const int cnt = a.bounds[j + 1] - a.bounds[j];
++    const int first = tp * kBT + half_t * kBT64;
++    if (first >= cnt) return;
++    const int rows_here = min(kBT64, cnt - first);
++    const int nkt = a.w_cols / kBK;
++    const size_t row_bytes = (size_t) nkt * kBlockBytes;
++    const uint8_t* w_src = (a.blobs ? (const uint8_t*) a.blobs[j] : a.base + (size_t) j * a.stride) + a.w_off;
++    const int brow0 = a.bounds[j] + first;
++
++    if constexpr (GATHER) {
++        if ((int) threadIdx.x < rows_here) tok_s[threadIdx.x] = a.ids[brow0 + threadIdx.x];
++        __syncthreads();
++    }
++
++    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
++    const int warp_m = warp >> 1, warp_n = warp & 1;   // 2 token halves (32 each) x 2 col halves (32 each)
++    const bool live = warp_m * 32 < rows_here;
++    const int group = lane >> 2, tig = lane & 3;
++    const int a_row = (lane & 7) + (((lane >> 3) & 1) << 3);
++    const int a_col = ((lane >> 4) & 1) * 16;
++
++    unsigned b_base_mod16[4];
++#pragma unroll
++    for (int r = 0; r < 4; ++r) {
++        const int sr = warp_n * 32 + r * 8 + group;
++        const uint8_t* base_row = w_src + (size_t) (rb * kBR64 + sr) * row_bytes;
++        b_base_mod16[r] = (unsigned) (reinterpret_cast<uintptr_t>(base_row) & 15u);
++    }
++
++    auto load64 = [&](int stage, int kt) {
++        uint8_t* as = smem + stage * kAStage64;
++        uint8_t* bs = smem + kNS * kAStage64 + stage * kBStage64;
++        for (int i = threadIdx.x; i < rows_here * 8; i += kThreads64) {
++            const int r = i >> 3, q = i & 7;
++            const int src_row = GATHER ? tok_s[r] : (brow0 + r);
++            cp_async16(as + swa(r, q << 4), a.a_codes + (size_t) src_row * (size_t) a.w_cols + (size_t) kt * kBK + (q << 4));
++        }
++        if ((int) threadIdx.x < rows_here) {
++            const int r = threadIdx.x;
++            const int src_row = GATHER ? tok_s[r] : (brow0 + r);
++            cp_async16(as + kACode64 + r * 16, a.a_scales + (size_t) src_row * (size_t) (a.w_cols >> 5) + (size_t) kt * 4);
++        }
++        for (int i = threadIdx.x; i < kBR64 * 9; i += kThreads64) {
++            const int row = i / 9, part = i - row * 9;
++            const uint8_t* src = w_src + (size_t) (rb * kBR64 + row) * row_bytes + (size_t) kt * kBlockBytes;
++            const uintptr_t mis16 = reinterpret_cast<uintptr_t>(src) & 15u;
++            uint8_t* row_dst = bs + row * kBRowStride;
++            if (mis16 == 0u) {
++                if (part < 8) cp_async16(row_dst + part * 16, src + part * 16);
++                else cp_async8(row_dst + 128, src + 128);
++            } else {
++                if (part == 0) cp_async8(row_dst + 8, src);
++                else cp_async16(row_dst + part * 16, src + part * 16 - 8);
++            }
++        }
++    };
++
++    float acc[2][4][4] = {};
++    if (0 < nkt) load64(0, 0);
++    cp_commit();
++
++    for (int kt = 0; kt < nkt; ++kt) {
++        if (kt + 1 < nkt) load64((kt + 1) & 1, kt + 1);
++        cp_commit();
++        cp_wait<1>();
++        __syncthreads();
++
++        if (live) {
++            const int st = kt & 1;
++            const uint8_t* as = smem + st * kAStage64;
++            const uint8_t* bs = smem + kNS * kAStage64 + st * kBStage64;
++            const float* asc = reinterpret_cast<const float*>(as + kACode64);
++
++            float4 sfa[2], sfa_hi[2];
++#pragma unroll
++            for (int mt = 0; mt < 2; ++mt) {
++                const float* rp = asc + (warp_m * 32 + mt * 16 + group) * 4;
++                sfa[mt] = make_float4(rp[0], rp[1], rp[2], rp[3]);
++                const float* rph = asc + (warp_m * 32 + mt * 16 + group + 8) * 4;
++                sfa_hi[mt] = make_float4(rph[0], rph[1], rph[2], rph[3]);
++            }
++
++            const uint8_t* bp[4];
++            const unsigned kt_pad = (unsigned) (kt * kBlockBytes);
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const int sr = warp_n * 32 + r * 8 + group;
++                const int pad = (int) ((b_base_mod16[r] + kt_pad) & 15u);
++                bp[r] = bs + sr * kBRowStride + pad;
++            }
++
++            auto step = [&]<int KS>() {
++                unsigned af[2][4];
++#pragma unroll
++                for (int mt = 0; mt < 2; ++mt)
++                    ldsm4(af[mt][0], af[mt][1], af[mt][2], af[mt][3],
++                          smem_addr(as + swa(warp_m * 32 + mt * 16 + a_row, KS * 32 + a_col)));
++
++                float da0[2], da1[2];
++#pragma unroll
++                for (int mt = 0; mt < 2; ++mt) {
++                    if constexpr (KS == 0) { da0[mt] = sfa[mt].x; da1[mt] = sfa_hi[mt].x; }
++                    else if constexpr (KS == 1) { da0[mt] = sfa[mt].y; da1[mt] = sfa_hi[mt].y; }
++                    else if constexpr (KS == 2) { da0[mt] = sfa[mt].z; da1[mt] = sfa_hi[mt].z; }
++                    else { da0[mt] = sfa[mt].w; da1[mt] = sfa_hi[mt].w; }
++                }
++
++#pragma unroll
++                for (int r = 0; r < 4; ++r) {
++                    const uint8_t* blk = bp[r] + KS * kQ80Bytes;
++                    const float db_own = __half2float(*reinterpret_cast<const __half*>(blk));
++                    const float db0 = __shfl_sync(0xffffffffu, db_own, (2 * tig) * 4);
++                    const float db1 = __shfl_sync(0xffffffffu, db_own, (2 * tig + 1) * 4);
++                    const uint8_t* q = blk + 2;
++                    unsigned b0, b1;
++                    if constexpr ((KS & 1) == 0) {
++                        b0 = load_u32_b2(q + 4 * tig);
++                        b1 = load_u32_b2(q + 16 + 4 * tig);
++                    } else {
++                        b0 = *reinterpret_cast<const unsigned*>(q + 4 * tig);
++                        b1 = *reinterpret_cast<const unsigned*>(q + 16 + 4 * tig);
++                    }
++#pragma unroll
++                    for (int mt = 0; mt < 2; ++mt) {
++                        int c0, c1, c2i, c3;
++                        mma_s8(c0, c1, c2i, c3, af[mt][0], af[mt][1], af[mt][2], af[mt][3], b0, b1);
++                        acc[mt][r][0] = fmaf((float) c0, da0[mt] * db0, acc[mt][r][0]);
++                        acc[mt][r][1] = fmaf((float) c1, da0[mt] * db1, acc[mt][r][1]);
++                        acc[mt][r][2] = fmaf((float) c2i, da1[mt] * db0, acc[mt][r][2]);
++                        acc[mt][r][3] = fmaf((float) c3, da1[mt] * db1, acc[mt][r][3]);
++                    }
++                }
++            };
++            step.template operator()<0>();
++            step.template operator()<1>();
++            step.template operator()<2>();
++            step.template operator()<3>();
++        }
++        __syncthreads();
++    }
++    cp_wait<0>();
++    if (!live) return;
++
++    const int base_m = warp_m * 32 + group;
++#pragma unroll
++    for (int mt = 0; mt < 2; ++mt) {
++#pragma unroll
++        for (int h = 0; h < 2; ++h) {
++            const int lr = base_m + mt * 16 + h * 8;
++            if (lr >= rows_here) continue;
++            const int64_t out_row = a.dst_ids ? (int64_t) a.dst_ids[brow0 + lr] : (int64_t) (brow0 + lr);
++#pragma unroll
++            for (int r = 0; r < 4; ++r) {
++                const int col = rb * kBR64 + warp_n * 32 + r * 8 + 2 * tig;
++                const float v0 = acc[mt][r][2 * h], v1 = acc[mt][r][2 * h + 1];
++                if (a.dst_bf16)
++                    *reinterpret_cast<__nv_bfloat162*>(a.dst_bf16 + out_row * a.ld_dst + col) = __floats2bfloat162_rn(v0, v1);
++                else if (a.dst_f16)
++                    *reinterpret_cast<__half2*>(a.dst_f16 + out_row * a.ld_dst + col) = __floats2half2_rn(v0, v1);
++                else
++                    *reinterpret_cast<float2*>(a.dst + out_row * a.ld_dst + col) = make_float2(v0, v1);
++            }
++        }
++    }
++}
++
++}  // namespace
++
++size_t act_bytes(int64_t rows, int64_t cols) {
++    const size_t sc = ((size_t) rows * (size_t) (cols >> 5) * sizeof(float) + 15u) & ~(size_t) 15u;
++    return scale_off(rows, cols) + sc;
++}
++
++void plan_blocks(const int32_t* bounds, int n, int32_t* blk_off, void* stream) {
++    if (n <= 0 || n > 1024) {
++        basalt::log::error("basalt", "prefill q8_moe: plan_blocks n=%d", n);
++        std::exit(1);
++    }
++    int p2 = 1;
++    while (p2 < n) p2 <<= 1;
++    plan_blocks_kernel<<<1, p2, 0, (cudaStream_t) stream>>>(bounds, n, blk_off);
++    ck("plan_blocks");
++}
++
++void quantize_tokens(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act, void* stream) {
++    if (rows <= 0) return;
++    if (cols % 128 != 0) {
++        basalt::log::error("basalt", "prefill q8_moe: quantize_tokens cols %lld", (long long) cols);
++        std::exit(1);
++    }
++    const int gpr = (int) (cols >> 7);
++    const int threads = gpr <= 32 ? gpr * 32 : 256;
++    const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
++    auto* codes = static_cast<int8_t*>(act);
++    auto* scales = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(act) + scale_off(rows, cols));
++    quantize_q8_0_kernel<float><<<grid, threads, 0, (cudaStream_t) stream>>>(
++        x, rows, cols, ld, codes, scales, nullptr, nullptr);
++    ck("quantize_tokens");
++}
++
++void quantize_f16(const uint16_t* x, int64_t rows, int64_t cols, int64_t ld, void* act, void* stream) {
++    if (rows <= 0) return;
++    if (cols % 128 != 0) {
++        basalt::log::error("basalt", "prefill q8_moe: quantize_f16 cols %lld", (long long) cols);
++        std::exit(1);
++    }
++    const int gpr = (int) (cols >> 7);
++    const int threads = gpr <= 32 ? gpr * 32 : 256;
++    const dim3 grid((unsigned) rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
++    auto* codes = static_cast<int8_t*>(act);
++    auto* scales = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(act) + scale_off(rows, cols));
++    quantize_q8_0_kernel<uint16_t><<<grid, threads, 0, (cudaStream_t) stream>>>(
++        x, rows, cols, ld, codes, scales, nullptr, nullptr);
++    ck("quantize_f16");
++}
++
++void quantize_range(const float* x, int64_t cols, int64_t ld, void* act, int64_t act_rows, const int32_t* first,
++                    const int32_t* end, int64_t max_rows, void* stream) {
++    if (max_rows <= 0) return;
++    if (cols % 128 != 0) {
++        basalt::log::error("basalt", "prefill q8_moe: quantize_range cols %lld", (long long) cols);
++        std::exit(1);
++    }
++    const int gpr = (int) (cols >> 7);
++    const int threads = gpr <= 32 ? gpr * 32 : 256;
++    const dim3 grid((unsigned) max_rows, (unsigned) (gpr <= 32 ? 1 : (gpr + 7) / 8));
++    auto* codes = static_cast<int8_t*>(act);
++    auto* scales = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(act) + scale_off(act_rows, cols));
++    quantize_q8_0_kernel<float><<<grid, threads, 0, (cudaStream_t) stream>>>(
++        x, act_rows, cols, ld, codes, scales, first, end);
++    ck("quantize_range");
++}
++
++namespace {
++__global__ void write_table_kernel(const BlobTable t, unsigned long long* __restrict__ dst) {
++    if ((int) threadIdx.x < t.n) dst[threadIdx.x] = (unsigned long long) (uintptr_t) t.blob[threadIdx.x];
++}
++}  // namespace
++
++void write_table(const BlobTable& t, unsigned long long* dst, void* stream) {
++    if (t.n <= 0) return;
++    if (t.n > kTableMax) {
++        basalt::log::error("basalt", "prefill q8_moe: write_table n=%d", t.n);
++        std::exit(1);
++    }
++    write_table_kernel<<<1, kTableMax, 0, (cudaStream_t) stream>>>(t, dst);
++    ck("write_table");
++}
++
++void run(const Product& p, void* stream) {
++    if (p.blocks <= 0 || p.n <= 0) return;
++    if (p.w_rows % kBR != 0 || p.w_cols % kBK != 0 || p.n > 1024 || (p.w_off & 7u) != 0u || (p.stride & 7u) != 0u) {
++        basalt::log::error("basalt", "prefill q8_moe: bad shape [%lld x %lld] n=%d w_off=%zu stride=%zu",
++                           (long long) p.w_rows, (long long) p.w_cols, p.n, p.w_off, p.stride);
++        std::exit(1);
++    }
++    static std::atomic<bool> raised[64];
++    int dev = 0;
++    cudaGetDevice(&dev);
++    if (!raised[dev].load(std::memory_order_acquire)) {
++        auto opt = [](auto fn) {
++            if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes) != cudaSuccess) {
++                basalt::log::error("basalt", "prefill q8_moe: shared-memory opt-in failed");
++                std::exit(1);
++            }
++        };
++        opt(gemm_kernel<true, true>);
++        opt(gemm_kernel<false, true>);
++        opt(gemm_kernel<true, false>);
++        opt(gemm_kernel<false, false>);
++        raised[dev].store(true, std::memory_order_release);
++    }
++    if (p.dst_q8 != nullptr && (!p.swiglu || p.dst_q8_rows <= 0)) {
++        basalt::log::error("basalt", "prefill q8_moe: dst_q8 requires swiglu and dst_q8_rows > 0");
++        std::exit(1);
++    }
++    GemmArgs a{};
++    a.base = p.base;
++    a.blobs = p.blobs;
++    a.stride = p.stride;
++    a.w_off = p.w_off;
++    a.a_codes = static_cast<const int8_t*>(p.act);
++    a.a_scales = reinterpret_cast<const float*>(static_cast<const uint8_t*>(p.act) + scale_off(p.act_rows, p.w_cols));
++    a.bounds = p.bounds;
++    a.blk_off = p.blk_off;
++    a.ids = p.ids;
++    a.dst_ids = p.dst_ids;
++    a.dst = p.dst;
++    a.dst_f16 = p.dst_f16;
++    a.dst_bf16 = p.dst_bf16;
++    a.half = (int) (p.w_rows / 2);
++    if (p.dst_q8 != nullptr) {
++        a.dst_q8_codes = static_cast<int8_t*>(p.dst_q8);
++        a.dst_q8_scales = reinterpret_cast<float*>(
++            static_cast<uint8_t*>(p.dst_q8) + scale_off(p.dst_q8_rows, (int64_t) a.half));
++    }
++    a.ld_dst = p.ld_dst;
++    a.n = p.n;
++    a.w_cols = (int) p.w_cols;
++    a.gate_softcap = p.gate_softcap;
++    a.up_softcap = p.up_softcap;
++    a.gelu = p.gelu;
++    cudaStream_t s = (cudaStream_t) stream;
++    if (!p.swiglu && p.down64) {
++        const dim3 g64((unsigned) (p.w_rows / kBR64), (unsigned) (p.blocks * 2));
++        if (p.ids) gemm_down_64x64_kernel<true><<<g64, kThreads64, kSmem64, s>>>(a);
++        else       gemm_down_64x64_kernel<false><<<g64, kThreads64, kSmem64, s>>>(a);
++        ck("run/down64");
++        return;
++    }
++    const dim3 grid((unsigned) (p.w_rows / kBR), (unsigned) p.blocks);
++    if (p.ids && p.swiglu)       gemm_kernel<true, true><<<grid, kThreads, kSmemBytes, s>>>(a);
++    else if (!p.ids && p.swiglu) gemm_kernel<false, true><<<grid, kThreads, kSmemBytes, s>>>(a);
++    else if (p.ids && !p.swiglu) gemm_kernel<true, false><<<grid, kThreads, kSmemBytes, s>>>(a);
++    else                         gemm_kernel<false, false><<<grid, kThreads, kSmemBytes, s>>>(a);
++    ck("run");
++}
++
++}  // namespace basalt::prefill::q8_moe
+diff --git a/tests/kernels/moe_q8_0_test.cpp b/tests/kernels/moe_q8_0_test.cpp
+index f5a9d09..1981e74 100644
+--- a/tests/kernels/moe_q8_0_test.cpp
++++ b/tests/kernels/moe_q8_0_test.cpp
+@@ -1,6 +1,7 @@
+ // tests/kernels/moe_q8_0_test.cpp - parity and microbench for prefill::q8_moe on Blackwell SM121.
+ #include "basalt/prefill/moe_q8_0.hpp"
+ 
++#include <cuda_bf16.h>
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
+@@ -199,10 +200,47 @@ bool check_parity(int n, const std::vector<int>& counts, int N, int FF) {
+     const double rel_o = std::sqrt(err2_o / std::max(ref2_o, 1e-12));
+     std::printf("parity [n=%d N=%d FF=%d pairs=%d]: h_rel=%.3e out_rel=%.3e\n", n, N, FF, pairs, rel_h, rel_o);
+ 
++    // Check fused dst_q8 + BF16 down (128x128 and 64x64)
++    auto check_fused = [&](bool down64) {
++        void* da_hf = nullptr;
++        uint16_t* dout16 = nullptr;
++        cudaMalloc(&da_hf, q8m::act_bytes(pairs, FF));
++        cudaMalloc(&dout16, (size_t) pairs * N * 2);
++        cudaMemset(dout16, 0, (size_t) pairs * N * 2);
++
++        q8m::Product guf{};
++        guf.blobs = dblobs; guf.w_rows = 2 * FF; guf.w_cols = N; guf.n = n;
++        guf.act = da_x; guf.act_rows = rows; guf.bounds = db; guf.blk_off = dblk; guf.blocks = blocks;
++        guf.ids = dids; guf.dst_q8 = da_hf; guf.dst_q8_rows = pairs; guf.ld_dst = FF; guf.swiglu = true;
++        q8m::run(guf, nullptr);
++
++        q8m::Product dnf{};
++        dnf.blobs = dblobs; dnf.w_off = gu_bytes; dnf.w_rows = N; dnf.w_cols = FF; dnf.n = n;
++        dnf.act = da_hf; dnf.act_rows = pairs; dnf.bounds = db; dnf.blk_off = dblk; dnf.blocks = blocks;
++        dnf.dst_ids = ddst; dnf.dst_bf16 = dout16; dnf.down64 = down64; dnf.ld_dst = N; dnf.swiglu = false;
++        q8m::run(dnf, nullptr);
++        cudaDeviceSynchronize();
++
++        std::vector<uint16_t> got16((size_t) pairs * N);
++        cudaMemcpy(got16.data(), dout16, got16.size() * 2, cudaMemcpyDeviceToHost);
++        double e2 = 0, r2 = 0;
++        for (size_t i = 0; i < ref_out.size(); ++i) {
++            const float gf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&got16[i]));
++            const double d = (double) gf - (double) ref_out[i];
++            e2 += d * d; r2 += (double) ref_out[i] * (double) ref_out[i];
++        }
++        const double rel16 = std::sqrt(e2 / std::max(r2, 1e-12));
++        std::printf("  fused+bf16 (%s) [n=%d N=%d FF=%d]: out_rel=%.3e\n",
++                    down64 ? "64x64" : "128x128", n, N, FF, rel16);
++        cudaFree(da_hf); cudaFree(dout16);
++        return rel16 < 5e-3;
++    };
++    const bool ok_fused = check_fused(false) && check_fused(true);
++
+     cudaFree(dx); cudaFree(dh); cudaFree(dout); cudaFree(dw);
+     cudaFree(da_x); cudaFree(da_h); cudaFree(db); cudaFree(dblk);
+     cudaFree(dids); cudaFree(ddst); cudaFree(dblobs);
+-    return rel_h < 5e-4 && rel_o < 5e-4;
++    return rel_h < 5e-4 && rel_o < 5e-4 && ok_fused;
+ }
+ 
+ }  // namespace
+@@ -270,15 +308,38 @@ int main() {
+         float ms; cudaEventElapsedTime(&ms, a, b); ms /= 10.0f;
+         std::printf("%-14s: %7.1f us (%5.1f TOP/s)\n", label, ms * 1e3, ops / (ms * 1e9));
+     };
++    uint16_t* dout16 = nullptr;
++    cudaMalloc(&dout16, (size_t) pairs * N * 2);
++    q8m::Product gu_q8 = gu;
++    gu_q8.dst = nullptr; gu_q8.dst_q8 = da_h; gu_q8.dst_q8_rows = pairs;
++    q8m::Product dn128 = dn;
++    dn128.dst = nullptr; dn128.dst_bf16 = dout16; dn128.down64 = false;
++    q8m::Product dn64 = dn128;
++    dn64.down64 = true;
++
+     meas("quant_x", 0.0, [&]{ q8m::quantize_tokens(dx, rows, N, N, da_x, nullptr); });
+     meas("gu+swiglu", 2.0 * pairs * (2 * FF) * N, [&]{ q8m::run(gu, nullptr); });
++    meas("gu+swi+q8", 2.0 * pairs * (2 * FF) * N, [&]{ q8m::run(gu_q8, nullptr); });
+     meas("quant_h", 0.0, [&]{ q8m::quantize_range(dh, FF, FF, da_h, pairs, db, db + n, pairs, nullptr); });
+-    meas("down", 2.0 * pairs * N * FF, [&]{ q8m::run(dn, nullptr); });
+-    meas("half_layer", 2.0 * pairs * (3 * FF) * N, [&]{
++    meas("down_f32", 2.0 * pairs * N * FF, [&]{ q8m::run(dn, nullptr); });
++    meas("down_bf16_128", 2.0 * pairs * N * FF, [&]{ q8m::run(dn128, nullptr); });
++    meas("down_bf16_64", 2.0 * pairs * N * FF, [&]{ q8m::run(dn64, nullptr); });
++    meas("half_v1", 2.0 * pairs * (3 * FF) * N, [&]{
+         q8m::quantize_tokens(dx, rows, N, N, da_x, nullptr);
+         q8m::run(gu, nullptr);
+         q8m::quantize_range(dh, FF, FF, da_h, pairs, db, db + n, pairs, nullptr);
+         q8m::run(dn, nullptr);
+     });
++    meas("half_v2_128", 2.0 * pairs * (3 * FF) * N, [&]{
++        q8m::quantize_tokens(dx, rows, N, N, da_x, nullptr);
++        q8m::run(gu_q8, nullptr);
++        q8m::run(dn128, nullptr);
++    });
++    meas("half_v2_64", 2.0 * pairs * (3 * FF) * N, [&]{
++        q8m::quantize_tokens(dx, rows, N, N, da_x, nullptr);
++        q8m::run(gu_q8, nullptr);
++        q8m::run(dn64, nullptr);
++    });
++    cudaFree(dout16);
+     return 0;
+ }
+diff --git a/tests/kernels/moe_q8_tile_parity.cpp b/tests/kernels/moe_q8_tile_parity.cpp
+new file mode 100644
+index 0000000..ffbef4c
+--- /dev/null
++++ b/tests/kernels/moe_q8_tile_parity.cpp
+@@ -0,0 +1,323 @@
++// tests/kernels/moe_q8_tile_parity.cpp - moe_ffn.hpp's SM121 INT8 tensor-core decode tiles on Q8_0 experts (type 8:
++// 34 bytes per 32 values, no tail) at Qwen4-35B-A3B geometry (hidden 2048, expert width 512, 256 experts, 8 used).
++#include "basalt/kernels/expert_plan.hpp"
++#include "basalt/kernels/iq_kernels.hpp"
++#include "basalt/kernels/moe_ffn.hpp"
++#include "basalt/kernels/native_mmvq.hpp"
++
++#include <cuda_fp16.h>
++#include <cuda_runtime.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <numeric>
++#include <random>
++#include <vector>
++
++namespace moe = basalt::kernels::moe;
++
++namespace {
++constexpr int H = 2048, F = 512, E = 256, K = 8;
++constexpr size_t kXRowBytes = H + (H / 32) * 4;   // 2304 B
++constexpr size_t kHRowBytes = F + (F / 32) * 4;   // 576 B
++std::mt19937 rng(23);
++int fails = 0;
++
++#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { std::printf("CUDA error %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); std::exit(1); } } while (0)
++
++template <class T> T* up(const std::vector<T>& h) {
++    T* d;
++    CK(cudaMalloc(&d, h.size() * sizeof(T)));
++    CK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
++    return d;
++}
++template <class T> std::vector<T> down_(const T* d, size_t n) {
++    std::vector<T> h(n);
++    CK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
++    return h;
++}
++
++struct Mat {
++    int rows, cols;
++    std::vector<uint8_t> bytes;
++    double at(int r, int c) const {
++        const uint8_t* blk = &bytes[((size_t) r * (cols / 32) + c / 32) * 34u];
++        uint16_t d16;
++        std::memcpy(&d16, blk, 2);
++        return (double) __half2float(__ushort_as_half(d16)) * (double) (int8_t) blk[2 + c % 32];
++    }
++};
++
++Mat random_q8_0(int rows, int cols) {
++    Mat m{rows, cols, std::vector<uint8_t>((size_t) rows * (cols / 32) * 34u)};
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    for (int r = 0; r < rows; ++r) {
++        for (int b = 0; b < cols / 32; ++b) {
++            float v[32], amax = 0.0f;
++            for (int i = 0; i < 32; ++i) {
++                v[i] = 0.04f * nd(rng);
++                amax = std::max(amax, std::fabs(v[i]));
++            }
++            const uint16_t d16 = __half_as_ushort(__float2half(amax / 127.0f));
++            const float d = __half2float(__ushort_as_half(d16));
++            const float inv = d > 0.0f ? 1.0f / d : 0.0f;
++            uint8_t* blk = &m.bytes[((size_t) r * (cols / 32) + b) * 34u];
++            std::memcpy(blk, &d16, 2);
++            for (int i = 0; i < 32; ++i) {
++                int q = std::max(-127, std::min(127, (int) std::lrintf(v[i] * inv)));
++                blk[2 + i] = (uint8_t) (int8_t) q;
++            }
++        }
++    }
++    return m;
++}
++
++std::vector<double> quant_act_ref(const float* x, int cols) {
++    std::vector<double> q((size_t) cols);
++    for (int b = 0; b < cols / 32; ++b) {
++        float amax = 0.0f;
++        for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(x[b * 32 + i]));
++        const double d = (double) amax / 127.0;
++        const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
++        for (int i = 0; i < 32; ++i) {
++            int iv = std::max(-127, std::min(127, (int) std::lrintf(x[b * 32 + i] * inv)));
++            q[(size_t) b * 32 + i] = (double) iv * d;
++        }
++    }
++    return q;
++}
++
++double deq_h_val(const uint8_t* row, int c) {
++    float d;
++    std::memcpy(&d, row + F + (c / 32) * 4, 4);
++    return (double) d * (double) (int8_t) row[c];
++}
++
++struct Stat {
++    double max_abs = 0, sum_sq = 0, sum_ref = 0;
++    void add(double got, double ref) {
++        const double d = std::fabs(got - ref);
++        max_abs = std::max(max_abs, d);
++        sum_sq += d * d;
++        sum_ref += ref * ref;
++    }
++};
++
++void report(const char* what, const char* vs, const Stat& s, double tol, double ref_max) {
++    const double rel = s.max_abs / std::max(ref_max, 1e-30);
++    const bool ok = rel <= tol;
++    std::printf("  %-14s vs %-32s max abs %.3e  max rel %.3e  rms rel %.3e  %s\n", what, vs, s.max_abs, rel,
++                std::sqrt(s.sum_sq / std::max(s.sum_ref, 1e-30)), ok ? "ok" : "FAIL");
++    fails += ok ? 0 : 1;
++}
++
++}  // namespace
++
++int main() {
++    int ndev = 0;
++    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
++        std::printf("no CUDA device: skipped\n");
++        return 77;
++    }
++    const size_t mat_gu = (size_t) F * (H / 32) * 34u, mat_d = (size_t) H * (F / 32) * 34u;
++    const size_t blob = 2 * mat_gu + mat_d;
++    std::printf("Q8_0 expert tiles: hidden %d, expert width %d, %d experts, %d used; blob %zu bytes\n", H, F, E, K, blob);
++    if (blob != 3342336) { std::printf("blob size FAIL\n"); return 1; }
++
++    std::vector<uint8_t> hexperts((size_t) E * blob, 0);
++    std::vector<Mat> gate, upm, dn;
++    gate.reserve(E); upm.reserve(E); dn.reserve(E);
++    for (int e = 0; e < E; ++e) {
++        gate.push_back(random_q8_0(F, H));
++        upm.push_back(random_q8_0(F, H));
++        dn.push_back(random_q8_0(H, F));
++        uint8_t* b = &hexperts[(size_t) e * blob];
++        std::memcpy(b, gate[e].bytes.data(), mat_gu);
++        std::memcpy(b + mat_gu, upm[e].bytes.data(), mat_gu);
++        std::memcpy(b + 2 * mat_gu, dn[e].bytes.data(), mat_d);
++    }
++    uint8_t* dexp = up(hexperts);
++    std::vector<unsigned long long> tbl(E);
++    for (int e = 0; e < E; ++e) tbl[(size_t) e] = (unsigned long long) (uintptr_t) (dexp + (size_t) e * blob);
++    unsigned long long* dtb = up(tbl);
++
++    moe::Experts ex;
++    ex.n_expert = E;
++    ex.hidden = H;
++    ex.ff = F;
++    ex.type = 8;
++    const basalt::kernels::NativeExpertLayout nat_L = basalt::kernels::native_expert_layout(8, 8, H, F, 0.0f, 8);
++    constexpr int RW = 128, PW = RW * K;
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    std::vector<float> gx((size_t) RW * H);
++    for (float& v : gx) v = 0.05f * nd(rng);
++    for (int t = 0; t < RW; ++t) gx[(size_t) t * H + rng() % H] *= 12.0f;
++    float* dgx = up(gx);
++
++    uint8_t *xq_buf, *th_buf, *nat_xq, *nat_scr;
++    float *ty, *y_nat;
++    unsigned long long* tptr;
++    int32_t *tst, *tng, *tdst, *ttok;
++    CK(cudaMalloc(&xq_buf, (size_t) RW * kXRowBytes));
++    CK(cudaMalloc(&th_buf, (size_t) PW * kHRowBytes));
++    CK(cudaMalloc(&ty, (size_t) PW * H * sizeof(float)));
++    CK(cudaMalloc(&y_nat, (size_t) PW * H * sizeof(float)));
++    CK(cudaMalloc(&nat_xq, (size_t) RW * (H / 32) * 36u));
++    CK(cudaMalloc(&nat_scr, basalt::kernels::native_expert_scratch_bytes(nat_L, PW)));
++    CK(cudaMalloc(&tptr, (size_t) PW * sizeof(unsigned long long)));
++    CK(cudaMalloc(&tst, (size_t) (PW + 2) * sizeof(int32_t)));
++    CK(cudaMalloc(&tng, sizeof(int32_t)));
++    CK(cudaMalloc(&tdst, (size_t) PW * sizeof(int32_t)));
++    CK(cudaMalloc(&ttok, (size_t) PW * sizeof(int32_t)));
++
++    auto run_tile = [&](int t0, int n, const std::vector<int32_t>& gi, std::vector<float>& y,
++                        std::vector<uint8_t>& hraw) {
++        int32_t* dgi = up(gi);
++        basalt::kernels::moe_plan(dgi, n, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
++        const moe::TilePlan tp{tptr, tst, tng, tdst, ttok, n * K};
++        CK(cudaMemset(ty, 0, (size_t) n * K * H * sizeof(float)));
++        moe::gate_up_tile(ex, tp, dgx + (size_t) t0 * H, n, reinterpret_cast<uint16_t*>(xq_buf),
++                          reinterpret_cast<uint16_t*>(th_buf), nullptr);
++        moe::down_tile(ex, tp, reinterpret_cast<const uint16_t*>(th_buf), ty, nullptr);
++        CK(cudaDeviceSynchronize());
++        y = down_(ty, (size_t) n * K * H);
++        const auto htmp = down_(th_buf, (size_t) n * K * kHRowBytes);
++        const auto dst = down_(tdst, (size_t) n * K);
++        hraw.assign((size_t) n * K * kHRowBytes, 0);
++        for (int en = 0; en < n * K; ++en)
++            std::memcpy(&hraw[(size_t) dst[(size_t) en] * kHRowBytes], &htmp[(size_t) en * kHRowBytes], kHRowBytes);
++        cudaFree(dgi);
++    };
++
++    auto run_native = [&](int t0, int n, const std::vector<int32_t>& gi, std::vector<float>& y) {
++        int32_t* dgi = up(gi);
++        basalt::kernels::moe_plan(dgi, n, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
++        basalt::kernels::quantize_q8_1_rows(dgx + (size_t) t0 * H, n, H, nat_xq, nullptr);
++        CK(cudaMemset(y_nat, 0, (size_t) n * K * H * sizeof(float)));
++        basalt::kernels::native_expert_grouped(nat_L, tptr, tst, tng, tdst, ttok, n * K, n * K, nat_xq, nat_scr, y_nat,
++                                               nullptr, 0);
++        CK(cudaDeviceSynchronize());
++        y = down_(y_nat, (size_t) n * K * H);
++        cudaFree(dgi);
++    };
++
++    auto choices = [&](int n, int spread) {
++        std::vector<int32_t> gi((size_t) n * K);
++        for (int t = 0; t < n; ++t) {
++            std::vector<int> all(E);
++            std::iota(all.begin(), all.end(), 0);
++            std::shuffle(all.begin(), all.begin() + spread, rng);
++            for (int k = 0; k < K; ++k) gi[(size_t) t * K + k] = all[(size_t) k];
++        }
++        return gi;
++    };
++
++    std::printf("parity vs CPU double reference and native_expert_grouped across T=1,2,4,8,16,32,64:\n");
++    for (const int n : {1, 2, 4, 8, 16, 32, 64}) {
++        const auto gi = choices(n, n >= 16 ? 32 : E);   // T>=16 exercises partial groups with n % 8 != 0
++        std::vector<float> y_tile, y_ref_nat;
++        std::vector<uint8_t> hraw;
++        run_tile(0, n, gi, y_tile, hraw);
++        run_native(0, n, gi, y_ref_nat);
++
++        Stat sh_cpu, sy_cpu, sy_nat;
++        double hmax = 0, ymax = 0, ynatmax = 0;
++        const int step_p = n <= 4 ? 1 : 7;
++        for (int p = 0; p < n * K; p += step_p) {
++            const int t = p / K, e = gi[(size_t) p];
++            const auto xr = quant_act_ref(&gx[(size_t) t * H], H);
++            const uint8_t* hrow = &hraw[(size_t) p * kHRowBytes];
++            for (int r = 0; r < F; ++r) {
++                double g = 0, u = 0;
++                for (int c = 0; c < H; ++c) {
++                    g += gate[e].at(r, c) * xr[(size_t) c];
++                    u += upm[e].at(r, c) * xr[(size_t) c];
++                }
++                const double href = g / (1.0 + std::exp(-g)) * u;
++                hmax = std::max(hmax, std::fabs(href));
++                sh_cpu.add(deq_h_val(hrow, r), href);
++            }
++            for (int c = 0; c < H; c += 17) {
++                double a = 0;
++                for (int r = 0; r < F; ++r) a += dn[e].at(c, r) * deq_h_val(hrow, r);
++                ymax = std::max(ymax, std::fabs(a));
++                sy_cpu.add(y_tile[(size_t) p * H + c], a);
++                ynatmax = std::max(ynatmax, std::fabs((double) y_ref_nat[(size_t) p * H + c]));
++                sy_nat.add(y_tile[(size_t) p * H + c], y_ref_nat[(size_t) p * H + c]);
++            }
++        }
++        std::printf("  [T=%2d pairs=%3d]\n", n, n * K);
++        report("    gate_up H", "CPU double (Q8_0 weights)", sh_cpu, 1.5e-2, hmax);
++        report("    down Y", "CPU double (quantized H)", sy_cpu, 2e-5, ymax);
++        report("    tile Y", "native_expert_grouped", sy_nat, 2.5e-2, ynatmax);
++    }
++
++    std::printf("bitwise invariance across T=1,8,31,64,128 (Q8Narrow / Q8Mid / Q8Wide):\n");
++    {
++        int bad = 0;
++        for (const int spread : {E, 12}) {
++            const auto all = choices(RW, spread);
++            std::vector<float> y1;
++            std::vector<uint8_t> h1;
++            run_tile(5, 1, std::vector<int32_t>(all.begin() + 5 * K, all.begin() + 6 * K), y1, h1);
++            for (const auto& [t0, n] : {std::pair<int, int>{2, 8}, {0, 31}, {0, 64}, {0, 128}}) {
++                std::vector<float> yy;
++                std::vector<uint8_t> hh;
++                run_tile(t0, n, std::vector<int32_t>(all.begin() + (size_t) t0 * K, all.begin() + (size_t) (t0 + n) * K),
++                         yy, hh);
++                const int row = 5 - t0;
++                const bool same = !std::memcmp(&yy[(size_t) row * K * H], y1.data(), (size_t) K * H * sizeof(float)) &&
++                                  !std::memcmp(&hh[(size_t) row * K * kHRowBytes], h1.data(), (size_t) K * kHRowBytes);
++                std::printf("  experts from %3d, T=%3d, row=%d: h and y %s\n", spread, n, row,
++                            same ? "bitwise equal" : "DIFFER");
++                bad += !same;
++            }
++        }
++        fails += bad != 0;
++    }
++
++    std::printf("microbench: moe_tile_q8 vs native_expert_grouped (GB10 sm_121):\n");
++    for (const auto& [rows, spread] : {std::pair<int, int>{1, E}, {3, E}, {8, E}, {16, 32}, {32, 32}, {64, 32}, {128, 32}}) {
++        const auto gi = choices(rows, spread);
++        int32_t* dgi = up(gi);
++        const moe::TilePlan tp{tptr, tst, tng, tdst, ttok, rows * K};
++        auto bench_us = [&](auto fn) {
++            for (int i = 0; i < 5; ++i) fn();
++            cudaEvent_t a, b;
++            cudaEventCreate(&a); cudaEventCreate(&b);
++            cudaEventRecord(a);
++            for (int i = 0; i < 80; ++i) fn();
++            cudaEventRecord(b);
++            cudaEventSynchronize(b);
++            float ms = 0;
++            cudaEventElapsedTime(&ms, a, b);
++            cudaEventDestroy(a); cudaEventDestroy(b);
++            return (double) ms * 1000.0 / 80.0;
++        };
++        const double tile_us = bench_us([&] {
++            basalt::kernels::moe_plan(dgi, rows, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
++            moe::gate_up_tile(ex, tp, dgx, rows, reinterpret_cast<uint16_t*>(xq_buf),
++                              reinterpret_cast<uint16_t*>(th_buf), nullptr);
++            moe::down_tile(ex, tp, reinterpret_cast<const uint16_t*>(th_buf), ty, nullptr);
++        });
++        const double nat_us = bench_us([&] {
++            basalt::kernels::moe_plan(dgi, rows, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
++            basalt::kernels::quantize_q8_1_rows(dgx, rows, H, nat_xq, nullptr);
++            basalt::kernels::native_expert_grouped(nat_L, tptr, tst, tng, tdst, ttok, rows * K, rows * K, nat_xq,
++                                                   nat_scr, y_nat, nullptr, 0);
++        });
++        std::printf("  T=%3d pairs=%4d: tile_q8=%7.1f us  native_grouped=%7.1f us  speedup=%.2fx\n",
++                    rows, rows * K, tile_us, nat_us, nat_us / tile_us);
++        cudaFree(dgi);
++    }
++
++    cudaFree(dtb); cudaFree(dgx); cudaFree(xq_buf); cudaFree(th_buf); cudaFree(ty); cudaFree(y_nat);
++    cudaFree(nat_xq); cudaFree(nat_scr); cudaFree(tptr); cudaFree(tst); cudaFree(tng); cudaFree(tdst); cudaFree(ttok);
++    cudaFree(dexp);
++    std::printf("%s\n", fails ? "FAIL" : "ok");
++    return fails ? 1 : 0;
++}

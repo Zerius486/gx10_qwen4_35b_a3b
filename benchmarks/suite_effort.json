@@ -1,0 +1,407 @@
+{
+  "fast_json": [
+    {
+      "id": "fjson_01",
+      "prompt": "Return ONLY a single valid JSON object (no markdown fences, no commentary) with exact keys `host`, `port`, `ssl`, `tags`: `host`='gx10.internal', `port`=8000, `ssl`=false, `tags`=['gb10','q8_0','dflash2'].",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "host": "gx10.internal",
+          "port": 8000,
+          "ssl": false,
+          "tags": [
+            "gb10",
+            "q8_0",
+            "dflash2"
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "ssl": {
+            "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "host",
+          "port",
+          "ssl",
+          "tags"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fjson_02",
+      "prompt": "Extract the structured incident summary into ONLY a raw JSON object (no markdown fences) with exact keys `service`, `severity`, `latency_ms`, `recovered`, `root_cause` (null if unknown).\nLog: '2026-12-13T02:10Z service=kv-router severity=2 latency_ms=418 recovered=true root_cause=none_reported'.",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "service": "kv-router",
+          "severity": 2,
+          "latency_ms": 418,
+          "recovered": true,
+          "root_cause": null
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "integer"
+          },
+          "latency_ms": {
+            "type": "integer"
+          },
+          "recovered": {
+            "type": "boolean"
+          },
+          "root_cause": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "service",
+          "severity",
+          "latency_ms",
+          "recovered",
+          "root_cause"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fjson_03",
+      "prompt": "Given GPU nodes: A(mem_gb=128, active=true, temp_c=52), B(mem_gb=24, active=false, temp_c=40), C(mem_gb=96, active=true, temp_c=61). Return ONLY a raw JSON object (no markdown fences) with exact keys `active_names` (sorted ascending list of active node names), `total_active_mem_gb` (int), and `max_active_temp_c` (int).",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "active_names": [
+            "A",
+            "C"
+          ],
+          "total_active_mem_gb": 224,
+          "max_active_temp_c": 61
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "active_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "total_active_mem_gb": {
+            "type": "integer"
+          },
+          "max_active_temp_c": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active_names",
+          "total_active_mem_gb",
+          "max_active_temp_c"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fjson_04",
+      "prompt": "Normalize this invoice into ONLY a raw JSON object (no markdown fences) with exact keys `currency`, `items` (list of objects with `sku`, `qty`, `unit_cents`), and `subtotal_cents` (int): USD items: gpu-clip qty 3 at 1250 cents each; nvlink-cap qty 2 at 450 cents each.",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "currency": "USD",
+          "items": [
+            {
+              "sku": "gpu-clip",
+              "qty": 3,
+              "unit_cents": 1250
+            },
+            {
+              "sku": "nvlink-cap",
+              "qty": 2,
+              "unit_cents": 450
+            }
+          ],
+          "subtotal_cents": 4650
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sku": {
+                  "type": "string"
+                },
+                "qty": {
+                  "type": "integer"
+                },
+                "unit_cents": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "sku",
+                "qty",
+                "unit_cents"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "subtotal_cents": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "items",
+          "subtotal_cents"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fjson_05",
+      "prompt": "Emit ONLY a raw JSON object (no markdown fences) representing a single tool invocation with exact keys `tool`, `arguments`, `timeout_ms`. Set `tool`='query_metrics', `timeout_ms`=5000, and `arguments` to an object with `cluster`='gx10', `window_min`=15, `metrics`=['kv_hit_rate','tok_per_s'], `include_host`=false.",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "tool": "query_metrics",
+          "arguments": {
+            "cluster": "gx10",
+            "window_min": 15,
+            "metrics": [
+              "kv_hit_rate",
+              "tok_per_s"
+            ],
+            "include_host": false
+          },
+          "timeout_ms": 5000
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object",
+            "properties": {
+              "cluster": {
+                "type": "string"
+              },
+              "window_min": {
+                "type": "integer"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "include_host": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "cluster",
+              "window_min",
+              "metrics",
+              "include_host"
+            ],
+            "additionalProperties": false
+          },
+          "timeout_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tool",
+          "arguments",
+          "timeout_ms"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "fjson_06",
+      "prompt": "Filter records with score >= 80 and enabled == true, then output ONLY a raw JSON object (no markdown fences) with exact keys `selected_ids` (sorted ascending ints) and `count` (int). Records: id=104 score=82 enabled=false; id=101 score=80 enabled=true; id=109 score=91 enabled=true; id=102 score=79 enabled=true.",
+      "check": {
+        "type": "exact_kv",
+        "expected": {
+          "selected_ids": [
+            101,
+            109
+          ],
+          "count": 2
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "selected_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selected_ids",
+          "count"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "hard_math": [
+    {
+      "id": "hmath_01",
+      "prompt": "How many positive integers $n \\le 2025$ satisfy $\\lfloor n/2 \\rfloor + \\lfloor n/3 \\rfloor + \\lfloor n/5 \\rfloor = n$? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "29"
+    },
+    {
+      "id": "hmath_02",
+      "prompt": "How many subsets of $\\{1, 2, \\dots, 15\\}$ (including the empty set) have the sum of their elements divisible by $5$? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "6560"
+    },
+    {
+      "id": "hmath_03",
+      "prompt": "How many ordered triples $(a, b, c)$ of positive integers satisfy $\\operatorname{lcm}(a,b) = 120$, $\\operatorname{lcm}(b,c) = 180$, and $\\operatorname{lcm}(a,c) = 360$? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "60"
+    },
+    {
+      "id": "hmath_04",
+      "prompt": "How many binary strings of length $12$ contain neither `'11'` nor `'000'` as a contiguous substring? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "49"
+    },
+    {
+      "id": "hmath_05",
+      "prompt": "Find the integer formed by the last three digits of $7^{7^7}$ (i.e., $7^{(7^7)} \\bmod 1000$). Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "343"
+    },
+    {
+      "id": "hmath_06",
+      "prompt": "How many lattice paths from $(0,0)$ to $(6,6)$ taking only unit Right $(+1,0)$ or Up $(0,+1)$ steps avoid passing through BOTH $(2,3)$ and $(4,2)$? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "349"
+    },
+    {
+      "id": "hmath_07",
+      "prompt": "How many permutations of $\\{1, 2, 3, 4, 5, 6, 7\\}$ have exactly $2$ fixed points and NO $2$-cycles (no pair $i \\ne j$ with $\\pi(i)=j$ and $\\pi(j)=i$)? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "504"
+    },
+    {
+      "id": "hmath_08",
+      "prompt": "A fair coin is flipped repeatedly until the contiguous sequence `HHTH` appears. What is the expected total number of coin flips? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "18"
+    }
+  ],
+  "hard_code": [
+    {
+      "id": "hcode_01",
+      "prompt": "Write a Python function `min_window(s: str, t: str) -> str` returning the minimum-length contiguous substring of `s` that contains every character of `t` with at least its multiplicity in `t` (or `\"\"` if none exists). Return only a ```python``` code block.",
+      "test": "assert min_window('ADOBECODEBANC', 'ABC') == 'BANC'\nassert min_window('a', 'a') == 'a'\nassert min_window('a', 'aa') == ''\nassert min_window('aaflslflsldkalskaaa', 'aaa') == 'aaa'\nassert min_window('cabwefgewcwaefgcf', 'cae') == 'cwae'"
+    },
+    {
+      "id": "hcode_02",
+      "prompt": "Write a Python function `is_regex_match(s: str, p: str) -> bool` implementing full-string regex matching supporting `.` (any single char) and `*` (zero or more of preceding element). Must handle long inputs without exponential backtracking. Return only a ```python``` code block.",
+      "test": "assert is_regex_match('aa', 'a') is False\nassert is_regex_match('aa', 'a*') is True\nassert is_regex_match('ab', '.*') is True\nassert is_regex_match('aab', 'c*a*b') is True\nassert is_regex_match('mississippi', 'mis*is*p*.') is False\nassert is_regex_match('a' * 25, 'a*' * 12 + 'b') is False"
+    },
+    {
+      "id": "hcode_03",
+      "prompt": "Write a Python function `calc_expr(expr: str) -> int` evaluating an integer arithmetic expression with `+`, `-`, `*`, `/`, unary `-`, nested parentheses, and spaces, where division `/` truncates toward zero (like `int(a / b)`). Return only a ```python``` code block.",
+      "test": "assert calc_expr('3 + 5 / 2') == 5\nassert calc_expr(' -7 / 2 ') == -3\nassert calc_expr('2*(5+5*2)/3+(6/2+8)') == 21\nassert calc_expr('-(3 + (4 - 10) * 2)') == 9\nassert calc_expr('14 - 3/2 * 4 + (-5)') == 5"
+    },
+    {
+      "id": "hcode_04",
+      "prompt": "Write a Python function `lex_smallest_lis(nums: list[int]) -> list[int]` that finds the Longest Strictly Increasing Subsequence of `nums`; if multiple subsequences tie for the maximum length, return the lexicographically smallest one. Return only a ```python``` code block.",
+      "test": "assert lex_smallest_lis([3, 1, 2, 4]) == [1, 2, 4]\nassert lex_smallest_lis([10, 1, 5, 2, 6, 3]) == [1, 2, 3]\nassert lex_smallest_lis([4, 3, 2, 1]) == [1]\nassert lex_smallest_lis([2, 5, 3, 7, 1, 4, 6]) == [2, 3, 4, 6]\nassert lex_smallest_lis([3, 4, 1, 2, 5]) == [1, 2, 5]\nassert lex_smallest_lis([]) == []"
+    },
+    {
+      "id": "hcode_05",
+      "prompt": "Write a Python function `tarjan_scc_summary(n: int, edges: list[tuple[int, int]]) -> tuple[list[list[int]], int]` for a directed graph with vertices `0..n-1`. Compute strongly connected components, sort vertex IDs inside each SCC ascending, sort the list of SCCs ascending by their first vertex ID, and return `(sorted_sccs, condensation_edge_count)` where `condensation_edge_count` is the count of distinct cross-SCC directed edges (no self-loops or duplicates). Return only a ```python``` code block.",
+      "test": "assert tarjan_scc_summary(5, [(0,1),(1,2),(2,0),(1,3),(2,3),(3,4)]) == ([[0,1,2],[3],[4]], 2)\nassert tarjan_scc_summary(4, [(0,1),(1,0),(2,3),(3,2)]) == ([[0,1],[2,3]], 0)\nassert tarjan_scc_summary(3, [(2,1),(1,0),(0,2),(0,0)]) == ([[0,1,2]], 0)"
+    },
+    {
+      "id": "hcode_06",
+      "prompt": "Write a Python function `weighted_interval_max(jobs: list[tuple[int, int, int]]) -> int` where each job is `(start, end, weight)` with half-open interval `[start, end)` (so `(1,3,w1)` and `(3,5,w2)` do NOT overlap). Return the maximum sum of weights of pairwise non-overlapping jobs. Return only a ```python``` code block.",
+      "test": "assert weighted_interval_max([(1,3,50),(2,4,10),(3,5,40),(3,6,70)]) == 120\nassert weighted_interval_max([(1,2,5),(2,3,6),(1,3,10)]) == 11\nassert weighted_interval_max([]) == 0\nassert weighted_interval_max([(0,10,100),(1,2,40),(3,4,40),(5,6,40)]) == 120"
+    },
+    {
+      "id": "hcode_07",
+      "prompt": "Write a Python function `osa_distance(a: str, b: str) -> int` computing the Optimal String Alignment (restricted Damerau-Levenshtein) distance between strings `a` and `b`, allowing single-char insertion, deletion, substitution, and adjacent-char transposition (each cost 1, no substring edited more than once; e.g. `osa_distance('ca', 'abc') == 3`). Return only a ```python``` code block.",
+      "test": "assert osa_distance('ca', 'abc') == 3\nassert osa_distance('ab', 'ba') == 1\nassert osa_distance('kitten', 'sitting') == 3\nassert osa_distance('a_bc', 'ac_b') == 2\nassert osa_distance('', 'xyz') == 3"
+    },
+    {
+      "id": "hcode_08",
+      "prompt": "Write a Python function `can_make_24(nums: list[int]) -> bool` returning `True` iff the 4 positive integers in `nums` can form exact value `24` using `+`, `-`, `*`, `/` (true real/rational division, not floor division) and parentheses, using each element exactly once. Handle fraction cases like `[3, 3, 8, 8]`. Return only a ```python``` code block.",
+      "test": "assert can_make_24([3, 3, 8, 8]) is True\nassert can_make_24([1, 3, 4, 6]) is True\nassert can_make_24([1, 5, 5, 5]) is True\nassert can_make_24([1, 1, 1, 1]) is False\nassert can_make_24([1, 2, 1, 2]) is False"
+    }
+  ],
+  "hard_logic": [
+    {
+      "id": "hlogic_01",
+      "prompt": "Five houses numbered 1 to 5 from left to right are occupied by Alice, Bob, Carol, Dave, and Eve (one per house), each with a distinct drink (Tea, Coffee, Milk, Juice, Water) and a distinct pet (Cat, Dog, Bird, Fish, Fox). Constraints:\n1. Carol lives in house 3.\n2. Alice lives directly next to Bob (|house(Alice) - house(Bob)| = 1).\n3. Dave lives strictly to the left of Eve (house(Dave) < house(Eve)).\n4. Alice drinks Coffee.\n5. The Tea drinker lives immediately to the left of the Milk drinker (house(Tea) + 1 = house(Milk)).\n6. Juice is drunk in house 5.\n7. Bob does not drink Water, and Bob does not live in house 1.\n8. Eve keeps the Fox.\n9. The Dog owner lives immediately to the right of the Cat owner (house(Cat) + 1 = house(Dog)).\n10. The Bird owner drinks Tea.\n11. The Fish owner lives directly next to Alice.\n12. Alice does not keep the Dog.\nWhat house number (1..5) does Dave live in? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "1"
+    },
+    {
+      "id": "hlogic_02",
+      "prompt": "Trace this pseudo-code starting from `A = 3, B = 5, C = 7, D = 2`:\n```\nfor i in range(6):  # i = 0, 1, 2, 3, 4, 5\n    if (A + i) % 2 == 0:\n        A = (A * 3 + B) % 97\n        C = C ^ D   # bitwise XOR\n    else:\n        B = (B * 2 + C) % 97\n        D = D + (i + 1)\n    C = (C + A) % 89\n```\nCompute the final value of `A + 2*B + 3*C + 4*D`. Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "421"
+    },
+    {
+      "id": "hlogic_03",
+      "prompt": "In a directed weighted graph on vertices `{0, 1, 2, 3, 4, 5}`, the directed edges `(u -> v, w)` are:\n`(0->1, 10), (0->2, 14), (1->2, 4), (1->3, 18), (1->4, 12), (2->3, 6), (2->4, 16), (3->4, 4), (3->5, 22), (4->3, 2), (4->5, 14)`.\nYou start at vertex `0` and must reach vertex `5` using an **EVEN** total number of edges, and you may halve the weight of **at most ONE** edge along your chosen path (revisiting vertices is allowed if needed). What is the minimum possible total path cost? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "31"
+    },
+    {
+      "id": "hlogic_04",
+      "prompt": "Seven jobs J1..J7 must run on 2 identical parallel machines (non-preemptive, 1 job per machine at a time). Durations are J1=4, J2=3, J3=5, J4=2, J5=6, J6=4, J7=3. Precedence constraints (u -> v means u must finish before v starts): `J1->J3, J1->J4, J2->J4, J2->J5, J3->J6, J4->J6, J4->J7, J5->J7`. What is the minimum possible makespan (completion time of the last job)? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "15"
+    },
+    {
+      "id": "hlogic_05",
+      "prompt": "Five agents A, B, C, D, E are either Knights (always tell the truth, digit `1`), Knaves (always lie, digit `2`), or Spies (may either tell the truth or lie, digit `3`). Among the five, there are **exact 2 Knights, 2 Knaves, and 1 Spy**. They state:\n- A: 'B is a Knave AND C is NOT a Spy.'\n- B: 'A is a Spy.'\n- C: 'Among D and E, exactly one of them is a Knight.'\n- D: 'I am a Knight AND E is a Knave.'\n- E: 'B is NOT a Knave AND C is a Knight.'\nEncode the unique solution as a 5-digit integer `ABCDE` (using `1`=Knight, `2`=Knave, `3`=Spy; no spaces). Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "23121"
+    },
+    {
+      "id": "hlogic_06",
+      "prompt": "In a 3-pile subtraction Nim game with starting pile sizes `(15, 22, 31)`, two players alternate removing either `1`, `3`, or `4` stones from a single pile; the player unable to move loses (normal play). How many distinct winning first moves `(pile_index, stones_removed)` exist for the first player? Output ONLY the final integer inside \\boxed{...}.",
+      "answer": "4"
+    }
+  ]
+}

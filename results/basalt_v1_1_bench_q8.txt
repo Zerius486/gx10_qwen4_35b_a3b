@@ -1,0 +1,9 @@
+basalt-bench  build 4083b007a3  power limit unknown
+
+| test      |  t/s | accept % | draft len |
+| --------- | ---: | -------: | --------: |
+| pp16384   | 5680 |        - |         - |
+| pp32768   | 4487 |        - |         - |
+| tg conv   |  106 |     62.9 |      3.13 |
+| tg struct |  194 |     94.0 |      6.94 |
+| tg prose  |   84 |     51.2 |      2.12 |

@@ -1,0 +1,164 @@
+{
+  "math": [
+    {
+      "id": "math_01",
+      "prompt": "Find the remainder when 7^2026 + 3^2026 is divided by 10. Output the final integer inside \\boxed{...}.",
+      "answer": "8"
+    },
+    {
+      "id": "math_02",
+      "prompt": "How many positive integers n <= 500 are divisible by 3 or 5, but not by 15? Output the final integer inside \\boxed{...}.",
+      "answer": "200"
+    },
+    {
+      "id": "math_03",
+      "prompt": "Let x and y be real numbers satisfying x + y = 11 and x^2 + y^2 = 73. Find x^3 + y^3. Output the final integer inside \\boxed{...}.",
+      "answer": "539"
+    },
+    {
+      "id": "math_04",
+      "prompt": "Find the sum of all positive divisors of 360. Output the final integer inside \\boxed{...}.",
+      "answer": "1170"
+    },
+    {
+      "id": "math_05",
+      "prompt": "How many distinct permutations of the word MISSISSIPPI have all four I's consecutive? Output the final integer inside \\boxed{...}.",
+      "answer": "840"
+    },
+    {
+      "id": "math_06",
+      "prompt": "Find the smallest positive integer n such that n ≡ 2 (mod 3), n ≡ 3 (mod 5), and n ≡ 4 (mod 7). Output the final integer inside \\boxed{...}.",
+      "answer": "53"
+    },
+    {
+      "id": "math_07",
+      "prompt": "A right triangle has legs of length 20 and 21. What is the radius of its inscribed circle? Output the final integer inside \\boxed{...}.",
+      "answer": "6"
+    },
+    {
+      "id": "math_08",
+      "prompt": "Find the number of trailing zeros in 100! (100 factorial). Output the final integer inside \\boxed{...}.",
+      "answer": "24"
+    },
+    {
+      "id": "math_09",
+      "prompt": "Let a_1 = 2, a_2 = 5, and a_{n} = 3 a_{n-1} - 2 a_{n-2} for n >= 3. Find a_8. Output the final integer inside \\boxed{...}.",
+      "answer": "383"
+    },
+    {
+      "id": "math_10",
+      "prompt": "In how many ways can 12 identical balls be distributed into 4 distinct boxes such that each box receives at least 1 ball? Output the final integer inside \\boxed{...}.",
+      "answer": "165"
+    }
+  ],
+  "code": [
+    {
+      "id": "code_01",
+      "prompt": "Write a Python function `merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]` that merges all overlapping intervals and returns them sorted by start time as tuples. Return only a ```python``` code block.",
+      "test": "assert merge_intervals([(1,3),(2,6),(8,10),(15,18)]) == [(1,6),(8,10),(15,18)]\nassert merge_intervals([(5,7),(1,4),(4,5)]) == [(1,7)]\nassert merge_intervals([]) == []"
+    },
+    {
+      "id": "code_02",
+      "prompt": "Write a Python function `edit_distance(a: str, b: str) -> int` that returns the Levenshtein edit distance between strings `a` and `b`. Return only a ```python``` code block.",
+      "test": "assert edit_distance('kitten', 'sitting') == 3\nassert edit_distance('', 'abc') == 3\nassert edit_distance('intention', 'execution') == 5\nassert edit_distance('same', 'same') == 0"
+    },
+    {
+      "id": "code_03",
+      "prompt": "Write a Python function `topo_sort(n: int, edges: list[tuple[int, int]]) -> list[int]` for a DAG with nodes `0..n-1` and directed edges `(u, v)` meaning `u` before `v`. When multiple nodes have zero in-degree, pick the smallest index first (lexicographically smallest topological order). Raise `ValueError` if a cycle exists. Return only a ```python``` code block.",
+      "test": "assert topo_sort(4, [(0,1),(0,2),(1,3),(2,3)]) == [0,1,2,3]\nassert topo_sort(4, [(2,0),(3,1)]) == [2,0,3,1]\ntry:\n    topo_sort(2, [(0,1),(1,0)])\n    assert False, 'Expected ValueError'\nexcept ValueError:\n    pass"
+    },
+    {
+      "id": "code_04",
+      "prompt": "Write a Python function `eval_rpn(tokens: list[str]) -> int` evaluating Reverse Polish Notation with `+`, `-`, `*`, `/` where integer division truncates toward zero (like C/Python `int(a / b)`). Return only a ```python``` code block.",
+      "test": "assert eval_rpn(['2','1','+','3','*']) == 9\nassert eval_rpn(['4','13','5','/','+']) == 6\nassert eval_rpn(['10','6','9','3','+','-11','*','/','*','17','+','5','+']) == 22"
+    },
+    {
+      "id": "code_05",
+      "prompt": "Write a Python function `lru_run(capacity: int, ops: list[tuple]) -> list[int | None]` simulating an LRU cache. Each op is `('put', key, val)` (append `None`) or `('get', key)` (append cached int or `-1`). Return only a ```python``` code block.",
+      "test": "assert lru_run(2, [('put',1,1),('put',2,2),('get',1),('put',3,3),('get',2),('put',4,4),('get',1),('get',3),('get',4)]) == [None,None,1,None,-1,None,-1,3,4]"
+    },
+    {
+      "id": "code_06",
+      "prompt": "Write a Python function `max_subarray_circular(nums: list[int]) -> int` returning the maximum possible sum of a non-empty subarray of a circular integer array `nums`. Return only a ```python``` code block.",
+      "test": "assert max_subarray_circular([1,-2,3,-2]) == 3\nassert max_subarray_circular([5,-3,5]) == 10\nassert max_subarray_circular([-3,-2,-3]) == -2"
+    },
+    {
+      "id": "code_07",
+      "prompt": "Write a Python function `kth_smallest_sorted_matrix(matrix: list[list[int]], k: int) -> int` where rows and columns of the `n x n` matrix are sorted in non-decreasing order and `1 <= k <= n*n`. Return only a ```python``` code block.",
+      "test": "assert kth_smallest_sorted_matrix([[1,5,9],[10,11,13],[12,13,15]], 8) == 13\nassert kth_smallest_sorted_matrix([[-5]], 1) == -5\nassert kth_smallest_sorted_matrix([[1,2],[1,3]], 2) == 1"
+    },
+    {
+      "id": "code_08",
+      "prompt": "Write a Python function `parse_nested_ranges(spec: str) -> list[int]` that parses comma-separated integers and inclusive `a-b` ranges (possibly reversed if `a > b` -> empty, or standard `a <= b`), deduplicates them, and returns sorted ascending ints. Ignore whitespace around tokens. Return only a ```python``` code block.",
+      "test": "assert parse_nested_ranges(' 3, 1-3, 7, 5-6 ') == [1,2,3,5,6,7]\nassert parse_nested_ranges('10-8, 2') == [2]\nassert parse_nested_ranges('') == []"
+    }
+  ],
+  "tool_json": [
+    {
+      "id": "json_01",
+      "prompt": "Output ONLY a valid JSON object (no markdown fences) with exact keys `service`, `port`, `tls`, `tags`: `service` must be `'qwen4'`, `port` must be integer `8000`, `tls` must be boolean `false`, and `tags` must be a 3-element string array `[\"fp8\", \"gb10\", \"sglang\"]`.",
+      "check": {"type": "exact_kv", "expected": {"service": "qwen4", "port": 8000, "tls": false, "tags": ["fp8", "gb10", "sglang"]}}
+    },
+    {
+      "id": "json_02",
+      "prompt": "Convert this task into a JSON tool call object ONLY (no extra text): tool name `ssh_exec`, arguments `{ \"host\": \"gx10\", \"timeout_s\": 120, \"cmd\": \"nvidia-smi --query-gpu=name --format=csv,noheader\" }`. Top-level keys must be exact `tool` and `arguments`.",
+      "check": {"type": "exact_kv", "expected": {"tool": "ssh_exec", "arguments": {"host": "gx10", "timeout_s": 120, "cmd": "nvidia-smi --query-gpu=name --format=csv,noheader"}}}
+    },
+    {
+      "id": "json_03",
+      "prompt": "Output ONLY a JSON array of 3 objects sorted descending by `score`. Each object must have exact keys `id` (string), `score` (number), and `pareto` (boolean). Data: A has score 88.5 pareto false; B has score 94.0 pareto true; C has score 91.2 pareto true.",
+      "check": {"type": "exact_list", "expected": [{"id": "B", "score": 94.0, "pareto": true}, {"id": "C", "score": 91.2, "pareto": true}, {"id": "A", "score": 88.5, "pareto": false}]}
+    },
+    {
+      "id": "json_04",
+      "prompt": "Output ONLY a valid JSON object with exact keys `alpha`, `beta`, `gamma` where `alpha` is null, `beta` is an empty array `[]`, and `gamma` is an object `{\"nested\": {\"ok\": true, \"count\": 0}}`.",
+      "check": {"type": "exact_kv", "expected": {"alpha": null, "beta": [], "gamma": {"nested": {"ok": true, "count": 0}}}}
+    },
+    {
+      "id": "json_05",
+      "prompt": "Extract all valid IPv4 addresses and ports from: 'Primary node 203.0.113.10:8888, backup 192.168.1.42:8000, ignore invalid 999.1.2.3:80 and localhost.' Output ONLY a JSON object `{\"endpoints\": [{\"ip\": ..., \"port\": int}, ...]}` preserving appearance order.",
+      "check": {"type": "exact_kv", "expected": {"endpoints": [{"ip": "203.0.113.10", "port": 8888}, {"ip": "192.168.1.42", "port": 8000}]}}
+    },
+    {
+      "id": "json_06",
+      "prompt": "Output ONLY a valid JSON object representing a launch plan with exact keys `engine`, `dtype`, `speculative` where `engine` is `'sglang'`, `dtype` is `'fp8'`, and `speculative` has exact keys `enabled` (`true`), `algorithm` (`'DFLASH'`), `block_size` (`8`).",
+      "check": {"type": "exact_kv", "expected": {"engine": "sglang", "dtype": "fp8", "speculative": {"enabled": true, "algorithm": "DFLASH", "block_size": 8}}}
+    },
+    {
+      "id": "json_07",
+      "prompt": "Given items [(id='x1', lat=12, acc=80), (id='x2', lat=10, acc=85), (id='x3', lat=15, acc=83), (id='x4', lat=8, acc=78)], identify the Pareto-optimal subset minimizing `lat` and maximizing `acc`. Output ONLY a JSON object `{\"frontier_ids\": [...]}` sorted lexicographically.",
+      "check": {"type": "exact_kv", "expected": {"frontier_ids": ["x2", "x4"]}}
+    },
+    {
+      "id": "json_08",
+      "prompt": "Output ONLY a JSON object with exact keys `sum`, `min`, `max`, `count` summarizing the numbers `[17, -4, 29, 0, 12, -8, 14]`. All values must be integers.",
+      "check": {"type": "exact_kv", "expected": {"sum": 60, "min": -8, "max": 29, "count": 7}}
+    }
+  ],
+  "niah": [
+    {
+      "id": "niah_8k",
+      "target_tokens": 8192,
+      "depth": 0.5,
+      "needle": "GX10-ALPHA-7392"
+    },
+    {
+      "id": "niah_32k",
+      "target_tokens": 32768,
+      "depth": 0.25,
+      "needle": "SPARK-DELTA-4918"
+    },
+    {
+      "id": "niah_64k",
+      "target_tokens": 60000,
+      "depth": 0.75,
+      "needle": "OMEGA-ZERO-8625"
+    },
+    {
+      "id": "niah_128k",
+      "target_tokens": 131072,
+      "depth": 0.6,
+      "needle": "GB10-QUARTZ-5184"
+    }
+  ]
+}

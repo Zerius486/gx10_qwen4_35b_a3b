@@ -1,0 +1,14 @@
+[project]
+name = "gx10-qwen4-35b-a3b"
+version = "1.0.0"
+description = "Qwen4-35B-A3B Q8_0-HCFP8 & FP8 Pareto speed-quality tuning, SM121 patches, and serving harness on NVIDIA GB10 (gx10)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.1",
+    "matplotlib>=3.10.0",
+    "numpy>=2.2.0",
+    "openai>=1.60.0",
+    "pyyaml>=6.0.2",
+    "tabulate>=0.9.0",
+]

@@ -1,0 +1,291 @@
+{
+  "timestamp": "2026-12-12T10:38:14.349761+00:00",
+  "tag": "basalt_mxfp8_dflash2_kvfp16",
+  "model": "Qwen4-35B-A3B-FP8",
+  "reasoning_effort": "low",
+  "max_tokens": 2048,
+  "items_total": 30,
+  "items_passed": 24,
+  "eval_score": 81.875,
+  "category_scores": {
+    "math": 90.0,
+    "code": 100.0,
+    "tool_json": 37.5,
+    "niah": 100.0
+  },
+  "mean_latency_s": 2.879762503798702,
+  "total_latency_s": 86.39287511396105,
+  "mean_completion_tokens": 251.73333333333332,
+  "records": [
+    {
+      "id": "math_01",
+      "category": "math",
+      "passed": true,
+      "latency_s": 2.531228783002007,
+      "prompt_tokens": 58,
+      "completion_tokens": 327,
+      "detail": "extracted=8, expected=8"
+    },
+    {
+      "id": "math_02",
+      "category": "math",
+      "passed": true,
+      "latency_s": 2.745714226999553,
+      "prompt_tokens": 58,
+      "completion_tokens": 389,
+      "detail": "extracted=200, expected=200"
+    },
+    {
+      "id": "math_03",
+      "category": "math",
+      "passed": true,
+      "latency_s": 1.4053152709966525,
+      "prompt_tokens": 69,
+      "completion_tokens": 189,
+      "detail": "extracted=539, expected=539"
+    },
+    {
+      "id": "math_04",
+      "category": "math",
+      "passed": true,
+      "latency_s": 2.8088243809907,
+      "prompt_tokens": 46,
+      "completion_tokens": 450,
+      "detail": "extracted=1170, expected=1170"
+    },
+    {
+      "id": "math_05",
+      "category": "math",
+      "passed": false,
+      "latency_s": 2.691609304994927,
+      "prompt_tokens": 50,
+      "completion_tokens": 329,
+      "detail": "extracted=105, expected=840"
+    },
+    {
+      "id": "math_06",
+      "category": "math",
+      "passed": true,
+      "latency_s": 3.4999876210058574,
+      "prompt_tokens": 71,
+      "completion_tokens": 527,
+      "detail": "extracted=53, expected=53"
+    },
+    {
+      "id": "math_07",
+      "category": "math",
+      "passed": true,
+      "latency_s": 1.7283010210085195,
+      "prompt_tokens": 57,
+      "completion_tokens": 242,
+      "detail": "extracted=6, expected=6"
+    },
+    {
+      "id": "math_08",
+      "category": "math",
+      "passed": true,
+      "latency_s": 2.0730821429897333,
+      "prompt_tokens": 50,
+      "completion_tokens": 274,
+      "detail": "extracted=24, expected=24"
+    },
+    {
+      "id": "math_09",
+      "category": "math",
+      "passed": true,
+      "latency_s": 3.3593604719935684,
+      "prompt_tokens": 81,
+      "completion_tokens": 509,
+      "detail": "extracted=383, expected=383"
+    },
+    {
+      "id": "math_10",
+      "category": "math",
+      "passed": true,
+      "latency_s": 1.7470056410093093,
+      "prompt_tokens": 60,
+      "completion_tokens": 221,
+      "detail": "extracted=165, expected=165"
+    },
+    {
+      "id": "code_01",
+      "category": "code",
+      "passed": true,
+      "latency_s": 1.5631869619974168,
+      "prompt_tokens": 72,
+      "completion_tokens": 215,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_02",
+      "category": "code",
+      "passed": true,
+      "latency_s": 3.6635190279921517,
+      "prompt_tokens": 67,
+      "completion_tokens": 482,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_03",
+      "category": "code",
+      "passed": true,
+      "latency_s": 2.5759378869988723,
+      "prompt_tokens": 117,
+      "completion_tokens": 311,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_04",
+      "category": "code",
+      "passed": true,
+      "latency_s": 3.245364692003932,
+      "prompt_tokens": 82,
+      "completion_tokens": 401,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_05",
+      "category": "code",
+      "passed": true,
+      "latency_s": 2.6145949219935574,
+      "prompt_tokens": 95,
+      "completion_tokens": 349,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_06",
+      "category": "code",
+      "passed": true,
+      "latency_s": 3.946287056998699,
+      "prompt_tokens": 68,
+      "completion_tokens": 465,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_07",
+      "category": "code",
+      "passed": true,
+      "latency_s": 4.666746873001102,
+      "prompt_tokens": 83,
+      "completion_tokens": 621,
+      "detail": "PASS"
+    },
+    {
+      "id": "code_08",
+      "category": "code",
+      "passed": true,
+      "latency_s": 3.791332439999678,
+      "prompt_tokens": 95,
+      "completion_tokens": 432,
+      "detail": "PASS"
+    },
+    {
+      "id": "json_01",
+      "category": "tool_json",
+      "passed": true,
+      "latency_s": 0.6665127220039722,
+      "prompt_tokens": 107,
+      "completion_tokens": 54,
+      "detail": ""
+    },
+    {
+      "id": "json_02",
+      "category": "tool_json",
+      "passed": false,
+      "latency_s": 0.7278485920105595,
+      "prompt_tokens": 97,
+      "completion_tokens": 81,
+      "detail": "wrapped_in_markdown_fence"
+    },
+    {
+      "id": "json_03",
+      "category": "tool_json",
+      "passed": false,
+      "latency_s": 0.800677141000051,
+      "prompt_tokens": 101,
+      "completion_tokens": 87,
+      "detail": "wrapped_in_markdown_fence"
+    },
+    {
+      "id": "json_04",
+      "category": "tool_json",
+      "passed": false,
+      "latency_s": 0.4867337019968545,
+      "prompt_tokens": 80,
+      "completion_tokens": 37,
+      "detail": "wrapped_in_markdown_fence"
+    },
+    {
+      "id": "json_05",
+      "category": "tool_json",
+      "passed": true,
+      "latency_s": 0.6847044759924756,
+      "prompt_tokens": 119,
+      "completion_tokens": 64,
+      "detail": ""
+    },
+    {
+      "id": "json_06",
+      "category": "tool_json",
+      "passed": true,
+      "latency_s": 0.8642792730097426,
+      "prompt_tokens": 97,
+      "completion_tokens": 114,
+      "detail": ""
+    },
+    {
+      "id": "json_07",
+      "category": "tool_json",
+      "passed": false,
+      "latency_s": 1.4766453390038805,
+      "prompt_tokens": 121,
+      "completion_tokens": 179,
+      "detail": "wrapped_in_markdown_fence"
+    },
+    {
+      "id": "json_08",
+      "category": "tool_json",
+      "passed": false,
+      "latency_s": 0.7768339089961955,
+      "prompt_tokens": 78,
+      "completion_tokens": 90,
+      "detail": "wrapped_in_markdown_fence"
+    },
+    {
+      "id": "niah_8k",
+      "category": "niah",
+      "passed": true,
+      "latency_s": 1.399836864991812,
+      "prompt_tokens": 5123,
+      "completion_tokens": 29,
+      "detail": "found=True"
+    },
+    {
+      "id": "niah_32k",
+      "category": "niah",
+      "passed": true,
+      "latency_s": 4.171397638987401,
+      "prompt_tokens": 20236,
+      "completion_tokens": 27,
+      "detail": "found=True"
+    },
+    {
+      "id": "niah_64k",
+      "category": "niah",
+      "passed": true,
+      "latency_s": 7.4459384479996515,
+      "prompt_tokens": 37000,
+      "completion_tokens": 26,
+      "detail": "found=True"
+    },
+    {
+      "id": "niah_128k",
+      "category": "niah",
+      "passed": true,
+      "latency_s": 16.234068281992222,
+      "prompt_tokens": 80738,
+      "completion_tokens": 31,
+      "detail": "found=True"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=Basalt Qwen4-35B-A3B MIX8-32/Q8_0 OpenAI API Server (256K)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/gx10_qwen4_35b_a3b
+ExecStart=%h/Projects/gx10_qwen4_35b_a3b/scripts/serve.sh run
+# Optional override for Tailscale / LAN hostnames:
+# Environment=ALLOWED_HOSTS=100.x.y.z,your-host.ts.net,your-host
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,200 @@
+diff --git a/tools/convert/checkpoint.py b/tools/convert/checkpoint.py
+index cd5d302..5fe2202 100644
+--- a/tools/convert/checkpoint.py
++++ b/tools/convert/checkpoint.py
+@@ -547,8 +547,8 @@ class ExpertsMxfp8:
+                  base: tuple | None = None):
+         """`base_layout` and `base` (see above) are None for a pack whose every layer is MXFP8, with no other pack to keep."""
+         ce = CheckpointExperts(ck)
+-        if not ce.quantized or ce.source_form != "bf16":
+-            raise S.ConvertError("--experts-mxfp8 rounds a BF16 checkpoint's experts; this checkpoint's are not BF16")
++        if not ce.quantized or ce.source_form not in ("bf16", "fp8"):
++            raise S.ConvertError("--experts-mxfp8 rounds BF16 or block-FP8 experts; this checkpoint's are not BF16 or FP8")
+         tc = ck.text
+         self.h, self.ff = int(tc["hidden_size"]), int(tc["moe_intermediate_size"])
+         if self.h % 128 or self.ff % 128:
+@@ -600,6 +600,87 @@ class ExpertsMxfp8:
+                 "448, E4M3 to nearest (ties to even); no tail")
+ 
+ 
++Q8_0 = 8
++
++
++def q8_0_expert_bytes(h: int, ff: int) -> int:
++    """A Q8_0 expert blob [gate | up | down]: 34 bytes per 32 values, no tail (h and ff multiples of 32)."""
++    return 2 * ff * (h // 32 * 34) + h * (ff // 32 * 34)
++
++
++def _q8_0_expert_job(entries):
++    """Q8_0 blobs of a run of BF16/FP8 experts ([expert][role] source entries), or a message on a non-finite value."""
++    out = []
++    for ex in entries:
++        for ent in ex:
++            x = _source_matrix(ent)
++            if isinstance(x, str):
++                return x
++            out.append(S.q8_0(x))
++    return b"".join(out)
++
++
++class ExpertsQ8_0:
++    """The routed experts of `layers` rounded once from a BF16/FP8 checkpoint's weights to Q8_0 (type 8), gate, up
++    and down alike; every other layer keeps its blobs in `base`."""
++
++    GROUP = 8
++
++    def __init__(self, ck: Checkpoint, layers: list[int], base_layout: list[tuple[int, int, int, int, int]] | None = None,
++                 base: tuple | None = None):
++        ce = CheckpointExperts(ck)
++        if not ce.quantized or ce.source_form not in ("bf16", "fp8"):
++            raise S.ConvertError("--experts-q8-0 rounds BF16 or block-FP8 experts; this checkpoint's are not BF16 or FP8")
++        tc = ck.text
++        self.h, self.ff = int(tc["hidden_size"]), int(tc["moe_intermediate_size"])
++        if self.h % 32 or self.ff % 32:
++            raise S.ConvertError(f"Q8_0 experts need widths that are multiples of 32, not {self.h} x {self.ff}")
++        self.n_layers, self.n_expert = ce.n_layers, ce.n_expert
++        bad = sorted(set(layers) - set(range(self.n_layers)))
++        if bad:
++            raise S.ConvertError(f"--experts-q8-0: layers {bad} do not exist (the model has {self.n_layers})")
++        if base_layout is None:
++            if sorted(set(layers)) != list(range(self.n_layers)):
++                raise S.ConvertError(f"--experts-q8-0 without a base pack names every layer (0-{self.n_layers - 1})")
++            base_layout, base = [(l, Q8_0, Q8_0, 0, 0) for l in range(self.n_layers)], (None, 0)
++        if [x[0] for x in base_layout] != list(range(self.n_layers)):
++            raise S.ConvertError("the base pack's expert layout does not list every layer once, in order")
++        self.layers = frozenset(layers)
++        self.entries = [[[ex[r] for r in range(3)] for ex in layer] for layer in ce.entries]
++        self.base_path, self.base_off = base
++        self.blob = q8_0_expert_bytes(self.h, self.ff)
++        self.layout, off = [], 0
++        for l, gt, dt, boff, bb in base_layout:
++            if l in self.layers:
++                gt, dt, bb = Q8_0, Q8_0, self.blob
++            self.layout.append((l, gt, dt, off, bb, boff))
++            off += bb * self.n_expert
++        self.total = off
++
++    def layout_text(self) -> bytes:
++        head = (f"# experts v5: layer gu_type d_type offset blob_bytes (n_expert {self.n_expert}, total {self.total})\n")
++        return (head + "".join(f"{l} {gt} {dt} {off} {bb}\n" for l, gt, dt, off, bb, _ in self.layout)).encode("utf-8")
++
++    def parts(self, pool, depth: int = 16):
++        from model_file import Stream
++        for l, _, _, _, bb, boff in self.layout:
++            if l not in self.layers:
++                yield (self.base_path, self.base_off + boff, bb * self.n_expert)
++                continue
++
++            def chunks(l=l):
++                jobs = (self.entries[l][s:s + self.GROUP] for s in range(0, self.n_expert, self.GROUP))
++                for b in bounded_imap(pool, _q8_0_expert_job, jobs, depth):
++                    if isinstance(b, str):
++                        raise S.ConvertError(f"layer {l}: {b}")
++                    yield b
++            yield Stream(bb * self.n_expert, chunks())
++
++    def repack_text(self) -> str:
++        return ("layers " + ", ".join(map(str, sorted(self.layers))) + ": rounded once to Q8_0 (type 8; gate, up and down)")
++
++
++
+ # ------------------------------------------------------------------ every other language-model tensor
+ # How each checkpoint tensor becomes a GGUF tensor: (GGUF name, stored type, transform). "MAT" is a projection
+ # quantized from BF16 (Q6_K when its rows are whole 256-value blocks and Q6_K is asked for, else Q8_0).
+diff --git a/tools/convert/convert.py b/tools/convert/convert.py
+index 02299f8..9e38f93 100644
+--- a/tools/convert/convert.py
++++ b/tools/convert/convert.py
+@@ -598,6 +598,71 @@ def splice_experts_mxfp8(a) -> None:
+     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
+ 
+ 
++def splice_experts_q8_0(a) -> None:
++    """--splice BASE --experts-q8-0 LAYERS --checkpoint DIR --out PACK: BASE (a qwen4exp pack) with routed experts
++    of LAYERS rounded once from DIR's BF16/FP8 weights to Q8_0 (type 8); every other section copied byte for byte."""
++    import multiprocessing
++    import checkpoint as C
++    import checkpoint_gemma4 as G4
++    src, out = Path(a.splice), Path(a.out)
++    if not src.is_file():
++        die(f"missing input: {src}")
++    if out.exists() and not a.force:
++        die(f"{out} exists (use --force to overwrite)")
++    base = ModelFile(str(src))
++    meta = json.loads(base.read("meta"))
++    if (meta.get("gguf_kv") or {}).get("general.architecture") != "qwen4exp":
++        die(f"{src} is no qwen4exp pack")
++    layers = G4.parse_layers(a.experts_q8_0)
++    if not layers:
++        die("--experts-q8-0 names no layer")
++    try:
++        ck = C.Checkpoint(a.checkpoint)
++        ex = C.ExpertsQ8_0(ck, layers, base_expert_layout(base.read("experts.layout").decode("utf-8")),
++                           (str(src), base.section("experts")[0]))
++    except S.ConvertError as e:
++        die(str(e))
++    meta.setdefault("checkpoint", {})["experts"] = {"format": "q8_0", "source": "weight (FP8/BF16)", "repack": ex.repack_text()}
++    if a.name:
++        meta["name"] = a.name
++    partial, w = S.stage_pack(out)
++    job = Job(w)
++    ok = False
++    try:
++        with multiprocessing.Pool(a.workers) as pool:
++            print("writing sections:", flush=True)
++            for sec in base.names():
++                if sec == "meta":
++                    continue
++                if sec == "experts":
++                    t0 = time.time()
++                    w.add_parts("experts", list(ex.parts(pool)), 16)
++                    if w.entries[-1][2] != ex.total:
++                        die(f"the experts section is {w.entries[-1][2]} bytes, its layout {ex.total}")
++                    job._report("experts", w.entries[-1][2], time.time() - t0)
++                elif sec == "experts.layout":
++                    job.bytes(sec, ex.layout_text())
++                else:
++                    off, size = base.section(sec)
++                    job.file(sec, src, off, size)
++                    if w.entries[-1][3] != base.sections[sec][2]:
++                        die(f"section {sec}: the copy's SHA-256 differs from {src}'s")
++        job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
++        w.close()
++        ok = True
++    except S.ConvertError as e:
++        die(str(e))
++    finally:
++        if not ok:
++            try:
++                w.f.close()
++            except OSError:
++                pass
++            partial.unlink(missing_ok=True)
++    S.publish_pack(partial, out, a.force)
++    print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
++
++
+ def splice_mtp(a) -> None:
+     """--splice BASE --mtp --checkpoint DIR --out PACK: BASE (a qwen4exp --one-copy pack whose draft layer is its
+     checkpoint's mtp.* tensors) with that layer converted again from DIR's mtp.* tensors: mtp/dense, mtp/experts and the
+@@ -1900,6 +1965,7 @@ def main():
+     ap.add_argument("--verify", metavar="PACK.basalt", help="read PACK back against its source --gguf and report; writes nothing")
+     ap.add_argument("--dspark", metavar="FILE", help="deepseek41: the DSpark drafter GGUF, stored whole as dspark/gguf")
+     ap.add_argument("--dfly", metavar="FILE", help="hy4flash: the DFly2 drafter's safetensors (model.dfly_layers.*), stored whole as dfly")
++    ap.add_argument("--experts-q8-0", metavar="LAYERS", help="with --splice PACK, --checkpoint DIR and --out: round routed experts of LAYERS to Q8_0 (type 8)")
+     ap.add_argument("--experts-mxfp8", metavar="LAYERS",
+                     help="the layers (e.g. 0,5,10-12) whose routed experts are MXFP8, rounded once from BF16: with a gemma4 "
+                          "--checkpoint (the others NVFP4), or with --splice PACK, a qwen4exp BF16 --checkpoint DIR and --out "
+@@ -2024,6 +2090,12 @@ def main():
+             ap.error("--one-copy takes --splice and --out")
+         splice_one_copy(a)
+         return
++    if a.splice and a.experts_q8_0:
++        if a.head_i8 or a.drafter or a.hc_fp8 or a.dense_i8 or a.one_copy or a.ple_q or not a.out or a.into \
++                or a.undo_dir or a.roll_back or a.dspark or a.dfly or a.gguf:
++            ap.error("--splice with --experts-q8-0 takes --checkpoint and --out")
++        splice_experts_q8_0(a)
++        return
+     if a.splice and a.experts_mxfp8:
+         if a.head_i8 or a.drafter or a.hc_fp8 or a.dense_i8 or a.one_copy or a.ple_q or not a.out or a.into \
+                 or a.undo_dir or a.roll_back or a.dspark or a.dfly or a.gguf:

@@ -1,0 +1,49 @@
+{
+  "model": "Qwen4-35B-A3B-MIX8-32-HCFP8.basalt",
+  "engine": "basalt_gx10 v1.2.0 (SM121 / CUDA 13.0 / GCC 13)",
+  "sidecar_startup": {
+    "startup_s": 2.00,
+    "video_backend": "FFmpeg 6 (libavformat 60.16.100, NVDEC GPU 0)",
+    "uma_mem_delta_mib": 2646,
+    "scratch_tmpdir": "/dev/shm (tmpfs)",
+    "media_cache": true
+  },
+  "kernel_microbench": {
+    "attention_16x72_n1024": {"baseline_us": 111.9, "baseline_tflops": 43.2, "optimized_us": 99.8, "optimized_tflops": 48.4},
+    "attention_16x72_n4096": {"baseline_us": 1949.0, "baseline_tflops": 39.7, "optimized_us": 1176.9, "optimized_tflops": 65.7},
+    "attention_16x72_n16384": {"baseline_us": 25803.6, "baseline_tflops": 47.9, "optimized_us": 18423.0, "optimized_tflops": 67.1},
+    "attention_16x64_n4096": {"baseline_us": 1111.1, "baseline_tflops": 61.8, "optimized_us": 917.7, "optimized_tflops": 74.9},
+    "qkv_epilogue_n2304_gbps": 220,
+    "bias_gelu_16384x4304_gbps": 226,
+    "layernorm_16384_gbps": 224
+  },
+  "encode_latency_ms": {
+    "720p_880tok": {"baseline_ms": 140.7, "optimized_ms": 125.6, "delta_pct": -10.7},
+    "1080p_2040tok": {"baseline_ms": 455.1, "optimized_ms": 356.7, "delta_pct": -21.6},
+    "1440p_3600tok": {"baseline_ms": 985.8, "optimized_ms": 792.5, "delta_pct": -19.6},
+    "4k_4080tok": {"baseline_ms": 1195.1, "optimized_ms": 1032.0, "delta_pct": -13.6}
+  },
+  "gpu_parity_1080p_rich": {
+    "mean_cosine": 0.999924,
+    "min_cosine": 0.982473,
+    "rel_l2": 0.0137313
+  },
+  "live_api_1080p_e2e": {
+    "cold_image_tokens": 2040,
+    "cold_media_ms": 376.6,
+    "cold_wall_s": 2.49,
+    "warm_same_conv_media_ms": 4.5,
+    "warm_same_conv_cached_tokens": "2084/2203",
+    "warm_same_conv_wall_s": 0.75,
+    "warm_fresh_conv_media_ms": 4.1,
+    "warm_fresh_conv_wall_s": 1.22,
+    "hermes_cli_image_tokens": 510,
+    "hermes_cli_media_ms": 71.0
+  },
+  "service_ram_with_resident_vision_mib": {
+    "used_mib": 59382,
+    "available_mib": 65161,
+    "kv_ceiling": 2097152,
+    "slots": 8
+  }
+}

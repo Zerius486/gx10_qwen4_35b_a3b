@@ -1,0 +1,66 @@
+{
+  "timestamp": "2026-12-12T07:59:02.038987+00:00",
+  "tag": "sglang_fp8_mtp3",
+  "model": "Qwen4-35B-A3B-FP8",
+  "base_url": "http://127.0.0.1:8000/v1",
+  "concurrency": 1,
+  "prompt_tokens_target": 1024,
+  "prompt_tokens_actual_mean": 791.0,
+  "max_tokens": 256,
+  "reasoning_effort": "off",
+  "temperature": 0.0,
+  "requests": 3,
+  "ttft_p50_s": 0.3997266930018668,
+  "ttft_p95_s": 0.7976469285044003,
+  "prefill_tok_s_mean": 1939.5403371825712,
+  "decode_tok_s_mean": 44.401543890257194,
+  "aggregate_tok_s": 38.347253265405,
+  "mem_used_peak_mib": 80132,
+  "swap_used_peak_mib": 399,
+  "telemetry_before": {
+    "memory": {
+      "mem_total_mib": 124544,
+      "mem_used_mib": 79961,
+      "mem_avail_mib": 44582,
+      "swap_total_mib": 16383,
+      "swap_used_mib": 399
+    },
+    "gpu_csv": "NVIDIA GB10, 42, 28.43, 0"
+  },
+  "telemetry_after": {
+    "memory": {
+      "mem_total_mib": 124544,
+      "mem_used_mib": 80132,
+      "mem_avail_mib": 44411,
+      "swap_total_mib": 16383,
+      "swap_used_mib": 399
+    },
+    "gpu_csv": "NVIDIA GB10, 44, 31.25, 96"
+  },
+  "per_request": [
+    {
+      "ttft_s": 0.27274140100053046,
+      "total_s": 4.163444873003755,
+      "prompt_tokens": 791,
+      "completion_tokens": 175,
+      "prefill_tok_s": 2900.1830932094595,
+      "decode_tok_s": 44.72198954561084
+    },
+    {
+      "ttft_s": 0.8418602880046819,
+      "total_s": 2.748438923001231,
+      "prompt_tokens": 791,
+      "completion_tokens": 87,
+      "prefill_tok_s": 939.5858330302913,
+      "decode_tok_s": 45.106977714641
+    },
+    {
+      "ttft_s": 0.3997266930018668,
+      "total_s": 3.85788697800308,
+      "prompt_tokens": 791,
+      "completion_tokens": 151,
+      "prefill_tok_s": 1978.8520853079629,
+      "decode_tok_s": 43.37566441051976
+    }
+  ]
+}

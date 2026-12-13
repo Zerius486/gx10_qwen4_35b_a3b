@@ -1,0 +1,117 @@
+model:
+  name: Qwen4-35B-A3B-FP8
+  main_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-FP8
+  dflash2_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-Dflash2
+  basalt_model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-Q8_0-HCFP8.basalt
+
+hardware:
+  host: gx10
+  gpu: NVIDIA GB10
+  arch: sm_121
+  uma_gib: 121
+  cuda: "13.0"
+  docker_gpu_flag: "--device nvidia.com/gpu=all"
+
+images:
+  vllm: vllm/vllm-openai:qwen4
+  sglang: sglang-qwen4-local:cu130
+
+candidates:
+  basalt_q8_0_dflash2:
+    engine: basalt
+    quant: Q8_0-HCFP8
+    model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-Q8_0-HCFP8.basalt
+    alias: Qwen4-35B-A3B-FP8
+    kv_cache_dtype: int8
+    max_context: 262144
+    prefill_chunk: 32768
+    max_running: 8
+    vram_reserve_mib: 4096
+    mmap_experts: true
+    ple_io: ram
+    prompt_cache: 16
+    prompt_cache_every: 4096
+    checkpoint_pool_mib: 6144
+    conversation_cache_mib: 24576
+    conversation_cache_slots: 32
+    conversation_cache_eviction: value
+    conversation_cache_min_free_mib: 4096
+    exp: q8_tile_min=256
+    cum_dyn: 1
+    speculative:
+      algorithm: dflash2
+      spliced_in_pack: true
+    notes: "Production winner: SM121 prefill_q8_moe v2 + two-regime IMMA.16832 decode + dynamic cum_scale"
+
+  basalt_mxfp8_dflash2_opt:
+    engine: basalt
+    quant: MXFP8-HCFP8
+    kv_cache_dtype: int8
+    max_context: 262144
+    prefill_chunk: 16384
+    speculative:
+      algorithm: dflash2
+
+  basalt_mxfp8_dflash2_kvfp16:
+    engine: basalt
+    quant: MXFP8-HCFP8
+    kv_cache_dtype: fp16
+    max_context: 262144
+    speculative:
+      algorithm: dflash2
+
+  vllm_fp8_base:
+    engine: vllm
+    image: vllm/vllm-openai:qwen4
+    model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-FP8
+    kv_cache_dtype: fp8
+    indexer_kv_dtype: fp8
+    gpu_memory_utilization: 0.68
+    max_model_len: 262144
+    speculative:
+      mode: none
+
+  vllm_fp8_mtp3:
+    engine: vllm
+    image: vllm/vllm-openai:qwen4
+    model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-FP8
+    kv_cache_dtype: fp8
+    indexer_kv_dtype: fp8
+    gpu_memory_utilization: 0.68
+    max_model_len: 262144
+    speculative:
+      mode: mtp
+      num_speculative_tokens: 3
+
+  sglang_fp8_mtp3:
+    engine: sglang
+    image: sglang-qwen4-local:cu130
+    model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-FP8
+    kv_cache_dtype: fp8_e4m3
+    mem_fraction_static: 0.58
+    context_length: 262144
+    speculative:
+      algorithm: NEXTN
+      num_steps: 3
+      eagle_topk: 1
+      num_draft_tokens: 4
+
+  sglang_fp8_dflash2:
+    engine: sglang
+    image: sglang-qwen4-local:cu130
+    model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-FP8
+    draft_model_path: ~/models/qwen4_35b_a3b/Qwen4-35B-A3B-Dflash2
+    kv_cache_dtype: fp8_e4m3
+    draft_kv_cache_dtype: bf16
+    mem_fraction_static: 0.55
+    context_length: 262144
+    speculative:
+      algorithm: DFLASH
+      block_size: 8
+      block_verification: true
+
+sweeps:
+  concurrency: [1, 4, 8]
+  prompt_lengths: [1024, 8192, 32768, 131072]
+  kv_dtypes: [int8, fp8, bf16]
+  reasoning_efforts: [off, low, high, xhigh]
