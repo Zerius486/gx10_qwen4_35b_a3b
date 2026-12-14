@@ -233,6 +233,7 @@ systemctl --user enable --now basalt-qwen4.service
 
 Switch profiles anytime via environment variables in [scripts/serve.sh](scripts/serve.sh):
 - `MODEL_PROFILE=mix8` (default) or `MODEL_PROFILE=q8`
+- `KV_CACHE=int8` (default), `MORE_SAMPLERS=off` (default; set `on` for `min_p`/`dynatemp` tests)
 - `VISION_MODE=0` (default resident GPU 0 sidecar + FFmpeg 6 video), `dynamic`, `cpu`, or `off`
 - `MEDIA_CACHE=1`, `VISION_TMPDIR=/dev/shm`
 
@@ -305,8 +306,8 @@ uv run python scripts/plot_pareto.py --results-dir results
 ├── benchmarks/          # 30-task quality suite + 28-task 4-effort reasoning suite
 ├── configs/             # Candidate sweep matrix
 ├── patches/             # Modular SM121/GB10 patches (01..04) + unified full patch
-├── results/             # Raw benchmark JSON/TXT telemetry, KLD/EvalPlus/MATH-500/NIAH data & PNGs
-├── scripts/             # serve.sh, MIX8-32 repacker, KLD/PPL, HumanEval+, MATH-500, NIAH & plot tools
+├── results/             # Raw telemetry, KLD/EvalPlus/MATH-500/NIAH data, negative-result archives & PNGs
+├── scripts/             # serve.sh, MIX8-32 repacker, KLD/PPL, HumanEval+, MATH-500, NIAH, KV/layer/DDT studies & plots
 ├── systemd/             # User-level systemd unit template (%h portable paths)
 ├── start_linux.sh       # Linux / GB10 one-click launcher (auto hardware sizing, venv/key init, --auto-build)
 ├── LICENSE              # MIT License

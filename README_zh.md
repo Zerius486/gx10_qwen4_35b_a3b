@@ -224,7 +224,17 @@
 │   ├── run_tier12_overnight.sh      # gx10 无人值守全套自动化评测主控脚本（含服务自恢复）
 │   ├── finalize_tier12_local.sh     # 本地 EvalPlus / math-verify 复核与图表终汇总脚本
 │   ├── plot_pareto.py               # 汇总表与帕累托绘图脚本
-│   └── plot_tier12_benchmarks.py    # 量化帕累托、公开基准与 256K NIAH 图表绘制脚本
+│   ├── plot_tier12_benchmarks.py    # 量化帕累托、公开基准与 256K NIAH 图表绘制脚本
+│   ├── bench_kv_sweep.py            # 低比特 KV（int8/k8v5/k8v4/nvfp4）4 域 KLD 横评脚本
+│   ├── bench_kv_longctx.py          # KV 格式长文本速度、内存与 256K NIAH 实测脚本
+│   ├── bench_kv_fp16.py             # fp16 vs int8 KV 精度/带宽对比基准脚本
+│   ├── scan_layer_sensitivity.py    # 40 层单层 NVFP4->Q8_0 敏感度扫描与多预算复验脚本
+│   ├── plot_step12_opt.py           # KV 与 40 层敏感度扫描结果绘图脚本
+│   ├── run_ddt_phase_a.py           # DDT/UBTree 窗口时延测量与 DFlash2 候选树捕获脚本
+│   ├── analyze_ddt_study.py         # DFlash2 候选树离线轨迹 MAT 与净收益分析脚本
+│   ├── run_ddt_adaptive_gate.py     # 对齐 DraftPolicy 自适应链的 UBTree 可行性门控脚本
+│   ├── plot_ddt_feasibility.py      # GB10 MoE 下 DDT 可行性与时延扩展对比绘图脚本
+│   └── run_route2_sampler_bench.py  # dynatemp + min_p 与静态预设自动化对照编排脚本
 ├── systemd/
 │   └── basalt-qwen4.service         # 用户级 systemd 常驻服务模板（%h 可移植路径）
 ├── start_linux.sh                   # Linux / GB10 一键启动脚本（硬件自适应 256K/64K、.venv/密钥初始化、--auto-build）
