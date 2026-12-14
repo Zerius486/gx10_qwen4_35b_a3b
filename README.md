@@ -141,6 +141,28 @@ Evaluated end-to-end against `serve.sh` (`HOST=127.0.0.1 VISION_MODE=off c=6`), 
 
 ## 4. Quick Start on GB10 / DGX Spark / GX10
 
+### 4.0 One-Click Launchers (Linux & Windows)
+
+For fast local or LAN startup without remembering every engine flag, two cross-platform launchers live at the repository root:
+
+- **Linux (`x86_64 sm_120` & `ARM64 sm_121`)** — [start_linux.sh](start_linux.sh):
+  ```bash
+  ./start_linux.sh                     # Foreground start (auto-detects >=96 GiB UMA 256K or <96 GiB 64K)
+  ./start_linux.sh --daemon            # Background start via scripts/serve.sh + readiness wait
+  ./start_linux.sh --profile q8        # Switch to Q8_0-HCFP8 (best for reasoning_effort=off)
+  ./start_linux.sh --auto-build        # Clone & build Zerius486/basalt_gx10 if bin/basalt is absent
+  ./start_linux.sh --dry-run           # Print resolved hardware profile and launch command only
+  ```
+  Automatically detects `NVIDIA` GPU + host RAM (`262144 × 8` on GB10/DGX Spark, `65536 × 4` on smaller hosts), finds `bin/basalt` and `.basalt` weights, creates `<basalt>/.venv` if missing, and generates `~/.basalt_api_key` on first launch.
+
+- **Windows (`x64 sm_120` & `Windows on Arm sm_121`)** — double-click [start_windows.bat](start_windows.bat) or run [start_windows.ps1](start_windows.ps1):
+  ```powershell
+  .\start_windows.ps1                          # Foreground start (127.0.0.1:8000)
+  .\start_windows.ps1 -Profile q8 -VisionMode off
+  .\start_windows.ps1 -DryRun
+  ```
+  Pre-prepends CUDA 13 `bin` / `bin\x64` / `bin\arm64` folders to `PATH` (avoiding `0xC0000135` missing DLL exits), initializes `<basalt>\.venv` if absent, checks optional FFmpeg shared DLLs for video, generates `%USERPROFILE%\.basalt_api_key`, and scales context/cache limits to host RAM. *(Note: all benchmark measurements in Section 3 were recorded natively on Linux GB10; the Windows launcher implements Basalt's native Windows `sm_120`/`sm_121` runtime requirements.)*
+
 ### 4.1 Build `basalt_gx10` (CUDA 13 + GCC 13 + SM121)
 
 ```bash
@@ -277,6 +299,9 @@ uv run python scripts/plot_pareto.py --results-dir results
 ├── results/             # Raw benchmark JSON/TXT telemetry, KLD/EvalPlus/MATH-500/NIAH data & PNGs
 ├── scripts/             # serve.sh, MIX8-32 repacker, KLD/PPL, HumanEval+, MATH-500, NIAH & plot tools
 ├── systemd/             # User-level systemd unit template (%h portable paths)
+├── start_linux.sh       # Linux one-click launcher (auto hardware sizing, venv/key init, --auto-build)
+├── start_windows.ps1    # Windows one-click PowerShell launcher (CUDA 13 DLL PATH, .venv/key init)
+├── start_windows.bat    # Windows double-click batch wrapper for start_windows.ps1
 ├── LICENSE              # MIT License
 ├── README.md            # English documentation
 └── README_zh.md         # Chinese documentation

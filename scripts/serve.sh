@@ -232,6 +232,12 @@ wait_ready() {
 cmd="${1:-}"
 case "$cmd" in
   run)     run_foreground ;;
+  print)
+    configure_vision_env
+    build_serve_args
+    printf '%q ' "$BASALT_BIN" "${SERVE_ARGS[@]}"
+    printf '\n'
+    ;;
   start)   start_server ;;
   stop)    stop_server && echo "Stopped." ;;
   restart) start_server && wait_ready "${2:-180}" ;;
