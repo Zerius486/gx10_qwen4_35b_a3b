@@ -319,12 +319,82 @@ def build_pack(mf: ModelFile, out_path: str, nvfp4_layers: set[int], label: str)
     print(f"Built {out_path} ({os.path.getsize(out_path)/(1<<30):.3f} GiB) in {time.time() - t0:.1f}s")
 
 
+def build_scan_base_pack(mf: ModelFile, out_path: str) -> None:
+    """Write a temporary all-NVFP4 pack with `experts` placed LAST for fast in-place tail rewrites."""
+    t0 = time.time()
+    part_path = out_path + ".partial"
+    if os.path.exists(part_path):
+        os.unlink(part_path)
+    meta = json.loads(mf.read("meta"))
+    fp4_layer_bytes = N_EXP * FP4_EXP_BYTES
+    expected_fp4 = N_LAYERS * fp4_layer_bytes
+    assert os.path.getsize(NVFP4_RAW) == expected_fp4
+
+    layout_rows = [(l, 40, 40, l * fp4_layer_bytes, FP4_EXP_BYTES) for l in range(N_LAYERS)]
+    layout_bytes = S.nvfp4_layout_text(N_EXP, expected_fp4, layout_rows)
+
+    meta.setdefault("checkpoint", {})["experts"] = {
+        "format": "nvfp4", "source": "q8_0_repacked",
+        "repack": "scan base pack (all NVFP4, experts section last)",
+    }
+    meta["name"] = "Qwen4-35B-A3B-SCAN-BASE-TMP"
+
+    w = ModelWriter(part_path)
+    try:
+        for sec in mf.names():
+            if sec in ("meta", "experts"):
+                continue
+            elif sec == "experts.layout":
+                w.add_bytes("experts.layout", layout_bytes)
+            else:
+                soff, ssz = mf.section(sec)
+                w.add_file(sec, SRC, soff, ssz)
+                assert w.entries[-1][3] == mf.sections[sec][2], f"SHA-256 mismatch on {sec}"
+        w.add_bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        # Place `experts` very last so tail-rewrites never move fixed sections
+        w.add_file("experts", NVFP4_RAW, 0, expected_fp4)
+        w.close()
+    except BaseException:
+        w.f.close()
+        if os.path.exists(part_path):
+            os.unlink(part_path)
+        raise
+    os.replace(part_path, out_path)
+    print(f"Built scan base pack {out_path} ({os.path.getsize(out_path)/(1<<30):.3f} GiB) in {time.time() - t0:.1f}s")
+
+
+def _parse_q8_layers(raw: str, n_layers: int) -> set[int]:
+    """Parse comma-separated or hyphen-ranged layer indices for Q8_0 retention."""
+    if not raw.strip():
+        return set(range(4)) | set(range(n_layers - 4, n_layers))
+    layers: set[int] = set()
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            lo_s, hi_s = tok.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if lo > hi:
+                raise ValueError(f"Invalid layer range: {tok}")
+            layers.update(range(lo, hi + 1))
+        else:
+            layers.add(int(tok))
+    bad = [x for x in layers if x < 0 or x >= n_layers]
+    if bad:
+        raise ValueError(f"Layer indices out of range [0, {n_layers - 1}]: {bad}")
+    return layers
+
+
 def main() -> None:
     global SRC, NVFP4_RAW
-    parser = argparse.ArgumentParser(description="Repack Q8_0-HCFP8 MoE layers into MIX8-32 / NVFP4 packs.")
+    parser = argparse.ArgumentParser(description="Repack Q8_0-HCFP8 MoE layers into MIX8-32 / MIX8-Opt / NVFP4 packs.")
     parser.add_argument("--basalt-dir", default=DEFAULT_BASALT_DIR, help="Path to Basalt source checkout")
     parser.add_argument("--src", default=DEFAULT_SRC, help="Source Q8_0-HCFP8 .basalt path")
-    parser.add_argument("--out", default=DEFAULT_MIX, help="Output MIX8-32 .basalt path")
+    parser.add_argument("--out", default=DEFAULT_MIX, help="Output MIX8 .basalt path (empty string skips building)")
+    parser.add_argument("--q8-layers", default="", help="Comma-separated layer indices/ranges to keep in Q8_0 (default: 0-3,36-39)")
+    parser.add_argument("--nvfp4-cache", default="", help="Optional persistent path to store/reuse raw all-NVFP4 expert blob")
+    parser.add_argument("--scan-base-out", default="", help="Optional path for temporary all-NVFP4 pack with experts placed last")
     parser.add_argument("--full-nvfp4-out", default="", help="Optional full-NVFP4 output .basalt path")
     parser.add_argument("--check-dims", action="store_true", help="Inspect ModelFile metadata dimensions and exit")
     args = parser.parse_args()
@@ -337,25 +407,40 @@ def main() -> None:
         print(json.dumps(dims, indent=2))
         return
 
-    out_mix = os.path.expanduser(args.out)
-    out_dir = os.path.dirname(os.path.abspath(out_mix))
+    q8_layers = _parse_q8_layers(args.q8_layers, N_LAYERS)
+    out_mix = os.path.expanduser(args.out) if args.out else ""
+    scan_out = os.path.expanduser(args.scan_base_out) if args.scan_base_out else ""
+    anchor = out_mix or scan_out or os.path.expanduser(args.full_nvfp4_out)
+    out_dir = os.path.dirname(os.path.abspath(anchor))
     os.makedirs(out_dir, exist_ok=True)
-    NVFP4_RAW = os.path.join(out_dir, ".nvfp4_experts_tmp.bin")
+
+    keep_nvfp4_cache = bool(args.nvfp4_cache)
+    NVFP4_RAW = os.path.expanduser(args.nvfp4_cache) if keep_nvfp4_cache else os.path.join(out_dir, ".nvfp4_experts_tmp.bin")
+    expected_fp4 = N_LAYERS * N_EXP * FP4_EXP_BYTES
 
     try:
-        run_self_test(mf)
-        quantize_all_layers(mf)
+        if os.path.isfile(NVFP4_RAW) and os.path.getsize(NVFP4_RAW) == expected_fp4:
+            print(f"Reusing cached raw NVFP4 expert blob: {NVFP4_RAW} ({expected_fp4/(1<<30):.3f} GiB)")
+        else:
+            run_self_test(mf)
+            quantize_all_layers(mf)
+        if scan_out:
+            build_scan_base_pack(mf, scan_out)
         if args.full_nvfp4_out:
             build_pack(mf, os.path.expanduser(args.full_nvfp4_out), set(range(N_LAYERS)), "Qwen4-35B-A3B-NVFP4-HCFP8")
-        mix_nvfp4 = set(range(4, N_LAYERS - 4))
-        build_pack(
-            mf,
-            out_mix,
-            mix_nvfp4,
-            f"Qwen4-35B-A3B-MIX8-{N_LAYERS - 8}-HCFP8 (0-3,{N_LAYERS - 4}-{N_LAYERS - 1} Q8_0; 4-{N_LAYERS - 5} NVFP4)",
-        )
+        if out_mix:
+            mix_nvfp4 = set(range(N_LAYERS)) - q8_layers
+            q8_str = ",".join(str(x) for x in sorted(q8_layers))
+            n_q8 = len(q8_layers)
+            n_fp4 = N_LAYERS - n_q8
+            build_pack(
+                mf,
+                out_mix,
+                mix_nvfp4,
+                f"Qwen4-35B-A3B-MIX{n_q8}-{n_fp4}-HCFP8 (Q8_0:[{q8_str}]; {n_fp4} NVFP4)",
+            )
     finally:
-        if os.path.exists(NVFP4_RAW):
+        if not keep_nvfp4_cache and os.path.exists(NVFP4_RAW):
             os.unlink(NVFP4_RAW)
     print("All done!")
 

@@ -18,6 +18,7 @@ HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8000}"
 MAX_RUNNING="${MAX_RUNNING:-8}"
 MAX_CONTEXT="${MAX_CONTEXT:-262144}"
+KV_CACHE="${KV_CACHE:-int8}"
 PREFILL_CHUNK="${PREFILL_CHUNK:-32768}"
 VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-4096}"
 VISION_MODE="${VISION_MODE:-0}"
@@ -58,7 +59,7 @@ Environment overrides:
   API_KEY_FILE (default ~/.basalt_api_key),
   ALLOWED_HOSTS (comma-separated allowed Host headers, e.g. 100.x.y.z,your-host.ts.net,your-host),
   CORS_ORIGIN,
-  MAX_RUNNING, MAX_CONTEXT, PREFILL_CHUNK, EXP_FLAGS,
+  MAX_RUNNING, MAX_CONTEXT, KV_CACHE (default int8), PREFILL_CHUNK, EXP_FLAGS,
   VISION_MODE (0|dynamic|cpu|off, default 0 = resident GPU 0 sidecar),
   MEDIA_CACHE (default 1), VIDEO_MAX_TOKENS (default empty = model dialect 12288),
   VISION_TMPDIR (default /dev/shm),
@@ -81,7 +82,7 @@ build_serve_args() {
     --max-running "$MAX_RUNNING"
     --stall-seconds 180
     --drafter dflash2
-    --kv int8
+    --kv "$KV_CACHE"
     --ple-io ram
     --max-context "$MAX_CONTEXT"
     --vram-reserve-mib "$VRAM_RESERVE_MIB"

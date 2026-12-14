@@ -120,6 +120,7 @@ def score_model_chunks(
     max_context: int,
     ppl_t: int,
     exp_flags: str,
+    kv_cache: str = "int8",
 ) -> list[Path]:
     """Run teacher-forced `basalt --serve` scoring and write one TSV file per chunk."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -136,7 +137,7 @@ def score_model_chunks(
         "--drafter",
         "dflash2",
         "--kv",
-        "int8",
+        kv_cache,
         "--mmap-experts",
         "--prompt-cache",
         "0",
