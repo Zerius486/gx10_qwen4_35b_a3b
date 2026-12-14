@@ -29,9 +29,11 @@
 # 方式 A：一次性打入全量补丁
 git apply /path/to/gx10_qwen4_35b_a3b/patches/basalt_q8_0_sm121_full.patch
 
-# 方式 B：分步打入（先模型转换补丁，再引擎补丁）
+# 方式 B：分步打入（按顺序打入 01–04 全部补丁）
 git apply /path/to/gx10_qwen4_35b_a3b/patches/01_model_converter_q8_0_hcfp8.patch
 git apply /path/to/gx10_qwen4_35b_a3b/patches/02_engine_sm121_q8_0_and_dyn_cum.patch
+git apply /path/to/gx10_qwen4_35b_a3b/patches/03_engine_phase_cum_and_mixed_fp4_prefill.patch
+git apply /path/to/gx10_qwen4_35b_a3b/patches/04_vision_sm121_perf_and_cache.patch
 ```
 
 （若源码目录非 Git 仓库，可将 `git apply` 替换为 `patch -p1 < ...`。）

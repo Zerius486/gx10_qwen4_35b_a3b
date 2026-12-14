@@ -1,0 +1,599 @@
+{
+  "benchmark": "math500",
+  "sampling": {
+    "low_effort": {
+      "reasoning_effort": "low",
+      "temperature": 0.0,
+      "thinking_temperature": 0.0,
+      "seed": 42,
+      "note": "Deterministic greedy verified on preflight (0/5 truncations/loops)"
+    },
+    "high_effort_math": {
+      "reasoning_effort": "high",
+      "thinking_temperature": 0.7,
+      "temperature": 0.2,
+      "top_p": 0.95,
+      "top_k": 20,
+      "presence_penalty": 0.3,
+      "seed": 42
+    },
+    "niah_256k": {
+      "reasoning_effort": "off",
+      "temperature": 0.0,
+      "seed": 42,
+      "max_tokens": 64
+    }
+  },
+  "arms": {
+    "mix8_low": {
+      "n_tasks": 500,
+      "passed": 488,
+      "pass_at_1_pct": 97.6,
+      "wilson_ci95_pct": [
+        95.85229425360993,
+        98.6218685344503
+      ],
+      "by_level": {
+        "1": {
+          "passed": 43,
+          "total": 43,
+          "pct": 100.0
+        },
+        "2": {
+          "passed": 89,
+          "total": 90,
+          "pct": 98.88888888888889
+        },
+        "3": {
+          "passed": 105,
+          "total": 105,
+          "pct": 100.0
+        },
+        "4": {
+          "passed": 124,
+          "total": 128,
+          "pct": 96.875
+        },
+        "5": {
+          "passed": 127,
+          "total": 134,
+          "pct": 94.77611940298507
+        }
+      },
+      "by_subject": {
+        "Algebra": {
+          "passed": 124,
+          "total": 124,
+          "pct": 100.0
+        },
+        "Counting & Probability": {
+          "passed": 37,
+          "total": 38,
+          "pct": 97.36842105263158
+        },
+        "Geometry": {
+          "passed": 38,
+          "total": 41,
+          "pct": 92.6829268292683
+        },
+        "Intermediate Algebra": {
+          "passed": 95,
+          "total": 97,
+          "pct": 97.9381443298969
+        },
+        "Number Theory": {
+          "passed": 62,
+          "total": 62,
+          "pct": 100.0
+        },
+        "Prealgebra": {
+          "passed": 78,
+          "total": 82,
+          "pct": 95.1219512195122
+        },
+        "Precalculus": {
+          "passed": 54,
+          "total": 56,
+          "pct": 96.42857142857143
+        }
+      },
+      "telemetry": {
+        "truncated_count": 0,
+        "truncated_pct": 0.0,
+        "mean_reasoning_tokens": 399.434,
+        "mean_answer_tokens": 297.454,
+        "mean_completion_tokens": 696.888,
+        "mean_latency_s": 11.934598314885982,
+        "p95_latency_s": 37.68996102598612,
+        "mean_decode_tok_s": 68.59492213617071
+      },
+      "sample_failures": [
+        {
+          "unique_id": "test/prealgebra/1646.json",
+          "level": 5,
+          "subject": "Prealgebra",
+          "gold": "80",
+          "extracted": "75",
+          "reason": "mismatch(pred=75,gold=80)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/558.json",
+          "level": 5,
+          "subject": "Intermediate Algebra",
+          "gold": "(3,4]",
+          "extracted": "3 < \\lambda \\le 4",
+          "reason": "mismatch(pred=3<\\lambda\\le4,gold=(3,4])",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/counting_and_probability/430.json",
+          "level": 4,
+          "subject": "Counting & Probability",
+          "gold": "\\frac{1}{3}",
+          "extracted": "\\dfrac{1}{6}",
+          "reason": "mismatch(pred=\\frac{1}{6},gold=\\frac{1}{3})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/geometry/880.json",
+          "level": 5,
+          "subject": "Geometry",
+          "gold": "2\\sqrt{113}",
+          "extracted": "4\\sqrt{29}",
+          "reason": "mismatch(pred=4\\sqrt{29},gold=2\\sqrt{113})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/1003.json",
+          "level": 5,
+          "subject": "Prealgebra",
+          "gold": "\\frac{270}7\\text{ degrees}",
+          "extracted": "\\dfrac{990}{7}",
+          "reason": "mismatch(pred=\\frac{990}{7},gold=\\frac{270}7\\text{degrees})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/geometry/547.json",
+          "level": 4,
+          "subject": "Geometry",
+          "gold": "54",
+          "extracted": "\\dfrac{2}{3}",
+          "reason": "mismatch(pred=\\frac{2}{3},gold=54)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/874.json",
+          "level": 4,
+          "subject": "Prealgebra",
+          "gold": "116",
+          "extracted": "104",
+          "reason": "mismatch(pred=104,gold=116)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/geometry/826.json",
+          "level": 5,
+          "subject": "Geometry",
+          "gold": "1\\frac{4}{5}",
+          "extracted": "1\\tfrac{2}{3}",
+          "reason": "mismatch(pred=1\\frac{2}{3},gold=1\\frac{4}{5})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/768.json",
+          "level": 5,
+          "subject": "Precalculus",
+          "gold": "3 \\pm 2 \\sqrt{2}",
+          "extracted": "3+2\\sqrt{2},\\ 3-2\\sqrt{2},\\ -3+2\\sqrt{2},\\ -3-2\\sqrt{2}",
+          "reason": "mismatch(pred=3+2\\sqrt{2},\\3-2\\sqrt{2},\\-3+2\\sqrt{2},\\-3-2\\sqrt{2},gold=3\\pm2\\sqrt{2})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/742.json",
+          "level": 2,
+          "subject": "Precalculus",
+          "gold": "\\frac{9}{100}",
+          "extracted": "-\\dfrac{9}{100}",
+          "reason": "mismatch(pred=-\\frac{9}{100},gold=\\frac{9}{100})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/1991.json",
+          "level": 4,
+          "subject": "Prealgebra",
+          "gold": "\\text{Navin}",
+          "extracted": "\\text{Navin (about \\$39.57 per day)}",
+          "reason": "mismatch(pred=Navin(about\\39.57perday),gold=Navin)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/2015.json",
+          "level": 5,
+          "subject": "Intermediate Algebra",
+          "gold": "\\{1\\pm\\sqrt{5},-2\\}",
+          "extracted": "\\{\\,0,\\ 2\\sqrt{2},\\ -2\\sqrt{2}\\,\\}",
+          "reason": "mismatch(pred=\\{0,\\2\\sqrt{2},\\-2\\sqrt{2}\\},gold=\\{1\\pm\\sqrt{5},-2\\})",
+          "truncated": false
+        }
+      ]
+    },
+    "mix8_high": {
+      "n_tasks": 500,
+      "passed": 491,
+      "pass_at_1_pct": 98.2,
+      "wilson_ci95_pct": [
+        96.61483290912606,
+        99.0501806703803
+      ],
+      "by_level": {
+        "1": {
+          "passed": 43,
+          "total": 43,
+          "pct": 100.0
+        },
+        "2": {
+          "passed": 88,
+          "total": 90,
+          "pct": 97.77777777777777
+        },
+        "3": {
+          "passed": 103,
+          "total": 105,
+          "pct": 98.0952380952381
+        },
+        "4": {
+          "passed": 127,
+          "total": 128,
+          "pct": 99.21875
+        },
+        "5": {
+          "passed": 130,
+          "total": 134,
+          "pct": 97.01492537313433
+        }
+      },
+      "by_subject": {
+        "Algebra": {
+          "passed": 123,
+          "total": 124,
+          "pct": 99.19354838709677
+        },
+        "Counting & Probability": {
+          "passed": 37,
+          "total": 38,
+          "pct": 97.36842105263158
+        },
+        "Geometry": {
+          "passed": 40,
+          "total": 41,
+          "pct": 97.5609756097561
+        },
+        "Intermediate Algebra": {
+          "passed": 95,
+          "total": 97,
+          "pct": 97.9381443298969
+        },
+        "Number Theory": {
+          "passed": 62,
+          "total": 62,
+          "pct": 100.0
+        },
+        "Prealgebra": {
+          "passed": 81,
+          "total": 82,
+          "pct": 98.78048780487805
+        },
+        "Precalculus": {
+          "passed": 53,
+          "total": 56,
+          "pct": 94.64285714285714
+        }
+      },
+      "telemetry": {
+        "truncated_count": 0,
+        "truncated_pct": 0.0,
+        "mean_reasoning_tokens": 553.494,
+        "mean_answer_tokens": 348.366,
+        "mean_completion_tokens": 901.86,
+        "mean_latency_s": 15.369291248935625,
+        "p95_latency_s": 48.24351746600587,
+        "mean_decode_tok_s": 70.38828718088249
+      },
+      "sample_failures": [
+        {
+          "unique_id": "test/algebra/1098.json",
+          "level": 3,
+          "subject": "Algebra",
+          "gold": "6+9i",
+          "extracted": "117 + 41i",
+          "reason": "mismatch(pred=117+41i,gold=6+9i)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/558.json",
+          "level": 5,
+          "subject": "Intermediate Algebra",
+          "gold": "(3,4]",
+          "extracted": "3 < \\lambda \\le 4",
+          "reason": "mismatch(pred=3<\\lambda\\le4,gold=(3,4])",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/geometry/880.json",
+          "level": 5,
+          "subject": "Geometry",
+          "gold": "2\\sqrt{113}",
+          "extracted": "6\\sqrt{13}",
+          "reason": "mismatch(pred=6\\sqrt{13},gold=2\\sqrt{113})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/counting_and_probability/765.json",
+          "level": 5,
+          "subject": "Counting & Probability",
+          "gold": "110",
+          "extracted": "115",
+          "reason": "mismatch(pred=115,gold=110)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/768.json",
+          "level": 5,
+          "subject": "Precalculus",
+          "gold": "3 \\pm 2 \\sqrt{2}",
+          "extracted": "3+2\\sqrt{2},\\; 3-2\\sqrt{2},\\; -3+2\\sqrt{2},\\; -3-2\\sqrt{2}",
+          "reason": "mismatch(pred=3+2\\sqrt{2},3-2\\sqrt{2},-3+2\\sqrt{2},-3-2\\sqrt{2},gold=3\\pm2\\sqrt{2})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/695.json",
+          "level": 2,
+          "subject": "Precalculus",
+          "gold": "(-\\infty, 0]",
+          "extracted": "y \\le 0 \\quad \\text{i.e.} \\quad (-\\infty,\\,0]",
+          "reason": "mismatch(pred=y\\le0\\quad\\text{i.e.}\\quad(-\\infty,0],gold=(-\\infty,0])",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/742.json",
+          "level": 2,
+          "subject": "Precalculus",
+          "gold": "\\frac{9}{100}",
+          "extracted": "-\\dfrac{9}{100}",
+          "reason": "mismatch(pred=-\\frac{9}{100},gold=\\frac{9}{100})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/1991.json",
+          "level": 4,
+          "subject": "Prealgebra",
+          "gold": "\\text{Navin}",
+          "extracted": "\\text{Navin earns the most — about \\$39.57 per day (vs. Ian's \\$39.14 and Luka's \\$38.61)}",
+          "reason": "mismatch(pred=Navinearnsthemost—about\\39.57perday(vs.Ian's\\39.14andLuka's\\,gold=Navin)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/199.json",
+          "level": 3,
+          "subject": "Intermediate Algebra",
+          "gold": "x^8 + x^7 + x^6 + x^5 + x^4 + x^3 + x^2 + x + 1",
+          "extracted": "x^{8} + x^{7} + x^{6} + x^{5} + x^{4} + x^{3} + x^{2} + x + 1 \\quad (\\text{remainder } 2)",
+          "reason": "mismatch(pred=x^{8}+x^{7}+x^{6}+x^{5}+x^{4}+x^{3}+x^{2}+x+1\\quad(\\text{rem,gold=x^8+x^7+x^6+x^5+x^4+x^3+x^2+x+1)",
+          "truncated": false
+        }
+      ]
+    },
+    "q8_low": {
+      "n_tasks": 500,
+      "passed": 488,
+      "pass_at_1_pct": 97.6,
+      "wilson_ci95_pct": [
+        95.85229425360993,
+        98.6218685344503
+      ],
+      "by_level": {
+        "1": {
+          "passed": 43,
+          "total": 43,
+          "pct": 100.0
+        },
+        "2": {
+          "passed": 87,
+          "total": 90,
+          "pct": 96.66666666666667
+        },
+        "3": {
+          "passed": 104,
+          "total": 105,
+          "pct": 99.04761904761905
+        },
+        "4": {
+          "passed": 124,
+          "total": 128,
+          "pct": 96.875
+        },
+        "5": {
+          "passed": 130,
+          "total": 134,
+          "pct": 97.01492537313433
+        }
+      },
+      "by_subject": {
+        "Algebra": {
+          "passed": 124,
+          "total": 124,
+          "pct": 100.0
+        },
+        "Counting & Probability": {
+          "passed": 36,
+          "total": 38,
+          "pct": 94.73684210526316
+        },
+        "Geometry": {
+          "passed": 41,
+          "total": 41,
+          "pct": 100.0
+        },
+        "Intermediate Algebra": {
+          "passed": 92,
+          "total": 97,
+          "pct": 94.84536082474227
+        },
+        "Number Theory": {
+          "passed": 61,
+          "total": 62,
+          "pct": 98.38709677419355
+        },
+        "Prealgebra": {
+          "passed": 80,
+          "total": 82,
+          "pct": 97.5609756097561
+        },
+        "Precalculus": {
+          "passed": 54,
+          "total": 56,
+          "pct": 96.42857142857143
+        }
+      },
+      "telemetry": {
+        "truncated_count": 0,
+        "truncated_pct": 0.0,
+        "mean_reasoning_tokens": 377.468,
+        "mean_answer_tokens": 295.972,
+        "mean_completion_tokens": 673.44,
+        "mean_latency_s": 15.328922257184633,
+        "p95_latency_s": 47.147924112010514,
+        "mean_decode_tok_s": 50.46544250198556
+      },
+      "sample_failures": [
+        {
+          "unique_id": "test/intermediate_algebra/1197.json",
+          "level": 5,
+          "subject": "Intermediate Algebra",
+          "gold": "\\frac{3}{56}",
+          "extracted": "\\dfrac{11}{56}",
+          "reason": "mismatch(pred=\\frac{11}{56},gold=\\frac{3}{56})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/1646.json",
+          "level": 5,
+          "subject": "Prealgebra",
+          "gold": "80",
+          "extracted": "110",
+          "reason": "mismatch(pred=110,gold=80)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/558.json",
+          "level": 5,
+          "subject": "Intermediate Algebra",
+          "gold": "(3,4]",
+          "extracted": "3 < \\lambda \\le 4",
+          "reason": "mismatch(pred=3<\\lambda\\le4,gold=(3,4])",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/362.json",
+          "level": 4,
+          "subject": "Intermediate Algebra",
+          "gold": "40",
+          "extracted": "4\\sqrt{91}",
+          "reason": "mismatch(pred=4\\sqrt{91},gold=40)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/128.json",
+          "level": 2,
+          "subject": "Intermediate Algebra",
+          "gold": "\\text{even}",
+          "extracted": "\\text{odd}",
+          "reason": "mismatch(pred=odd,gold=even)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/counting_and_probability/430.json",
+          "level": 4,
+          "subject": "Counting & Probability",
+          "gold": "\\frac{1}{3}",
+          "extracted": "\\dfrac{1}{6}",
+          "reason": "mismatch(pred=\\frac{1}{6},gold=\\frac{1}{3})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/number_theory/183.json",
+          "level": 3,
+          "subject": "Number Theory",
+          "gold": "14",
+          "extracted": "29",
+          "reason": "mismatch(pred=29,gold=14)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/768.json",
+          "level": 5,
+          "subject": "Precalculus",
+          "gold": "3 \\pm 2 \\sqrt{2}",
+          "extracted": "3+2\\sqrt{2},\\ 3-2\\sqrt{2},\\ -3+2\\sqrt{2},\\ -3-2\\sqrt{2}",
+          "reason": "mismatch(pred=3+2\\sqrt{2},\\3-2\\sqrt{2},\\-3+2\\sqrt{2},\\-3-2\\sqrt{2},gold=3\\pm2\\sqrt{2})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/intermediate_algebra/1411.json",
+          "level": 4,
+          "subject": "Intermediate Algebra",
+          "gold": "440",
+          "extracted": "220",
+          "reason": "mismatch(pred=220,gold=440)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/precalculus/742.json",
+          "level": 2,
+          "subject": "Precalculus",
+          "gold": "\\frac{9}{100}",
+          "extracted": "-\\dfrac{9}{100}",
+          "reason": "mismatch(pred=-\\frac{9}{100},gold=\\frac{9}{100})",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/counting_and_probability/116.json",
+          "level": 2,
+          "subject": "Counting & Probability",
+          "gold": "4495",
+          "extracted": "4485",
+          "reason": "mismatch(pred=4485,gold=4495)",
+          "truncated": false
+        },
+        {
+          "unique_id": "test/prealgebra/1991.json",
+          "level": 4,
+          "subject": "Prealgebra",
+          "gold": "\\text{Navin}",
+          "extracted": "\\text{Navin (about \\$39.57 per day)}",
+          "reason": "mismatch(pred=Navin(about\\39.57perday),gold=Navin)",
+          "truncated": false
+        }
+      ]
+    }
+  },
+  "paired_comparisons": {
+    "mix8_low_vs_q8_low": {
+      "n_common": 500,
+      "both_pass": 482,
+      "mix8_low_only": 6,
+      "q8_low_only": 6,
+      "both_fail": 6,
+      "mcnemar_exact_p": 1.0
+    },
+    "mix8_high_vs_mix8_low": {
+      "n_common": 500,
+      "both_pass": 484,
+      "mix8_high_only": 7,
+      "mix8_low_only": 4,
+      "both_fail": 5,
+      "mcnemar_exact_p": 0.548828125
+    }
+  }
+}

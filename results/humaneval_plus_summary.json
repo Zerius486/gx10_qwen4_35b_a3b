@@ -1,0 +1,189 @@
+{
+  "benchmark": "humaneval_plus",
+  "sampling": {
+    "low_effort": {
+      "reasoning_effort": "low",
+      "temperature": 0.0,
+      "thinking_temperature": 0.0,
+      "seed": 42,
+      "note": "Deterministic greedy verified on preflight (0/5 truncations/loops)"
+    },
+    "high_effort_math": {
+      "reasoning_effort": "high",
+      "thinking_temperature": 0.7,
+      "temperature": 0.2,
+      "top_p": 0.95,
+      "top_k": 20,
+      "presence_penalty": 0.3,
+      "seed": 42
+    },
+    "niah_256k": {
+      "reasoning_effort": "off",
+      "temperature": 0.0,
+      "seed": 42,
+      "max_tokens": 64
+    }
+  },
+  "arms": {
+    "mix8_low": {
+      "n_tasks": 164,
+      "base": {
+        "passed": 154,
+        "pass_at_1_pct": 93.90243902439023,
+        "wilson_ci95_pct": [
+          89.14070660983012,
+          96.65454386748841
+        ],
+        "failed_task_ids": [
+          "HumanEval/101",
+          "HumanEval/110",
+          "HumanEval/116",
+          "HumanEval/120",
+          "HumanEval/127",
+          "HumanEval/130",
+          "HumanEval/132",
+          "HumanEval/145",
+          "HumanEval/160",
+          "HumanEval/32"
+        ]
+      },
+      "plus": {
+        "passed": 145,
+        "pass_at_1_pct": 88.41463414634147,
+        "wilson_ci95_pct": [
+          82.61434832590659,
+          92.45649584174714
+        ],
+        "failed_task_ids": [
+          "HumanEval/101",
+          "HumanEval/110",
+          "HumanEval/120",
+          "HumanEval/122",
+          "HumanEval/124",
+          "HumanEval/127",
+          "HumanEval/130",
+          "HumanEval/132",
+          "HumanEval/134",
+          "HumanEval/141",
+          "HumanEval/145",
+          "HumanEval/151",
+          "HumanEval/160",
+          "HumanEval/163",
+          "HumanEval/32",
+          "HumanEval/39",
+          "HumanEval/55",
+          "HumanEval/76",
+          "HumanEval/91"
+        ]
+      },
+      "telemetry": {
+        "truncated_count": 0,
+        "max_think_cb_hits": 3,
+        "mean_completion_tokens": 400.8963414634146,
+        "mean_latency_s": 8.515951056305068,
+        "p95_latency_s": 25.8177475760167,
+        "mean_decode_tok_s": 64.01619201172244
+      }
+    },
+    "q8_low": {
+      "n_tasks": 164,
+      "base": {
+        "passed": 153,
+        "pass_at_1_pct": 93.29268292682927,
+        "wilson_ci95_pct": [
+          88.38986124358266,
+          96.21378853266202
+        ],
+        "failed_task_ids": [
+          "HumanEval/101",
+          "HumanEval/110",
+          "HumanEval/116",
+          "HumanEval/120",
+          "HumanEval/132",
+          "HumanEval/145",
+          "HumanEval/32",
+          "HumanEval/55",
+          "HumanEval/80",
+          "HumanEval/91",
+          "HumanEval/95"
+        ]
+      },
+      "plus": {
+        "passed": 147,
+        "pass_at_1_pct": 89.63414634146342,
+        "wilson_ci95_pct": [
+          84.02719638865523,
+          93.42684918114624
+        ],
+        "failed_task_ids": [
+          "HumanEval/101",
+          "HumanEval/110",
+          "HumanEval/120",
+          "HumanEval/124",
+          "HumanEval/132",
+          "HumanEval/141",
+          "HumanEval/145",
+          "HumanEval/151",
+          "HumanEval/163",
+          "HumanEval/22",
+          "HumanEval/32",
+          "HumanEval/55",
+          "HumanEval/76",
+          "HumanEval/80",
+          "HumanEval/91",
+          "HumanEval/95",
+          "HumanEval/99"
+        ]
+      },
+      "telemetry": {
+        "truncated_count": 0,
+        "max_think_cb_hits": 3,
+        "mean_completion_tokens": 373.2012195121951,
+        "mean_latency_s": 10.725651323396738,
+        "p95_latency_s": 34.110099153011106,
+        "mean_decode_tok_s": 46.15821808517691
+      }
+    }
+  },
+  "paired_mix8_vs_q8": {
+    "base": {
+      "both_pass": 150,
+      "mix8_only_pass": 4,
+      "q8_only_pass": 3,
+      "both_fail": 7,
+      "mix8_only_ids": [
+        "HumanEval/55",
+        "HumanEval/80",
+        "HumanEval/91",
+        "HumanEval/95"
+      ],
+      "q8_only_ids": [
+        "HumanEval/127",
+        "HumanEval/130",
+        "HumanEval/160"
+      ],
+      "mcnemar_exact_p": 1.0
+    },
+    "plus": {
+      "both_pass": 141,
+      "mix8_only_pass": 4,
+      "q8_only_pass": 6,
+      "both_fail": 13,
+      "mix8_only_ids": [
+        "HumanEval/22",
+        "HumanEval/80",
+        "HumanEval/95",
+        "HumanEval/99"
+      ],
+      "q8_only_ids": [
+        "HumanEval/122",
+        "HumanEval/127",
+        "HumanEval/130",
+        "HumanEval/134",
+        "HumanEval/160",
+        "HumanEval/39"
+      ],
+      "mcnemar_exact_p": 0.75390625
+    }
+  }
+}

@@ -9,4 +9,6 @@ __pycache__/
 *.sqlite
 .basalt_api_key
 models/
+results/raw_overnight/
+results/overnight_run.log
 .DS_Store

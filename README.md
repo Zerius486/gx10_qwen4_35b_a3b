@@ -20,6 +20,8 @@ Built around a custom **MIT-licensed fork of Basalt v0.7.3** ([`Zerius486/basalt
 | **Default Model (`mix8`)** | `Qwen4-35B-A3B-MIX8-32-HCFP8.basalt` + `DFlash2` + `vision/mmproj` | `pp16384 = 6506 t/s`, `pp32768 = 5205 t/s`, `tg conv/struct/prose = 113 / 231 / 93 tok/s` |
 | **Backup Model (`q8`)** | `Qwen4-35B-A3B-Q8_0-HCFP8.basalt` (`MODEL_PROFILE=q8`) | `pp16384 = 5680 t/s`, `tg conv/struct/prose = 106 / 194 / 84 tok/s` |
 | **28-Task Effort Suite** | `high` / `low` with tuned sampling + `guard6` + single-pass `think_close` | **`high`: 28/28 (100.0%)** at `149.8 / 201.3 tok/s` (think/answer); **`low`: 27/28 (96.9%)** at `149.6 / 199.9 tok/s` |
+| **Public Benchmarks (`MIX8-32` vs `Q8_0`)** | `HumanEval+` (164), `MATH-500` (500, `math-verify`), `256K` NIAH (25 cells) | `HumanEval+`: **`88.4%`** vs `89.6%` (Base `93.9%`, McNemar $p=0.75$); `MATH-500`: **`97.6%`** (`high` **`98.2%`**) vs `97.6%` ($p=1.00$); **`256K` NIAH**: **`25/25 (100%)`** |
+| **Quantization KLD (`40,960` tokens)** | 4-domain teacher forcing vs `Q8_0-HCFP8` (`57.3 GiB`) | `MIX8-32` (`45.3 GiB`): $D_{\mathrm{KL}} = 0.0437$ (`Top-1 92.94%`, `-11.0%` drift vs full `NVFP4`) |
 | **Resident Multimodal** | `--vision 0 --media-cache`, `BASALT_VISION_TMPDIR=/dev/shm`, FFmpeg 6 NVDEC | `1080p` cold: **`356.7 ms`** (`-21.6%`); warm repeat (RAM cache): **`4.1–4.5 ms`** (`84x`) |
 | **Full Residency Footprint** | `256K` ctx (`8` slots) + `24 GiB` conv cache + resident GPU vision | Used **`59,382 MiB`** / Available **`65,161 MiB`** (0 swap growth) |
 
@@ -101,6 +103,39 @@ End-to-end scores and streaming think/answer decode speeds on the 28-task suite 
 | **`1440p`** (`3600` image tokens) | `985.8 ms` | **`792.5 ms`** | `-19.6%` |
 | **`4K`** (`4080` image tokens) | `1195.1 ms` | **`1032.0 ms`** | `-13.6%` |
 | **Repeat / Cross-Session Image (`--media-cache` + `/dev/shm`)** | `376.6 ms` | **`4.1–4.5 ms`** | **`84x`** speedup (`TTFT = 0.3s` with prefix cache) |
+
+### 3.5 3-Point Quantization Fidelity & Speed Pareto (`Q8_0` -> `MIX8-32` -> `NVFP4`, [results/kld_ppl_summary.json](results/kld_ppl_summary.json))
+
+To rigorously quantify `MIX8-32` accuracy retention beyond small custom suites, we ran teacher-forced token-distribution scoring (`score=0 score_top=256 ppl_t=16` via `bin/basalt --serve --drafter dflash2 --kv int8`) across **40 disjoint 1,024-token chunks (`40,960` tokens)** spanning **WikiText-2** (16 chunks), **Code** (`HumanEval+` + SM121 CUDA kernels, 8 chunks), **MATH-500** (8 chunks), and **Chinese/Mixed technical docs** (8 chunks), with `B = 2000` chunk-clustered bootstrap CIs, plus matching `basalt-bench` (`-p 16384,32768,65536 -t conv,struct,prose`) across all three packs:
+
+| Pack | Size | 4-Domain PPL ($\Delta\mathrm{PPL}$) | Mean $D_{\mathrm{KL}}$ (95% CI) | $D_{\mathrm{KL}}$ p95 | Top-1 / Top-5 Agree | `pp16k / pp32k / pp64k` (t/s) | `conv / struct / prose` (Mean t/s) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Q8_0-HCFP8`** (Ref) | `57.29 GiB` | `3.5476` (ref) | `0` | `0` | `100% / 100%` | `5257 / 4336 / 5118` | `91 / 193 / 85` (`123.0`) |
+| **`MIX8-32-HCFP8`** (Prod) | **`45.30 GiB`** | `3.5624` (`+0.0148`) | **`0.04369`** (`0.0370–0.0504`) | `0.1696` | **`92.94% / 99.71%`** | **`5909 / 4994 / 5724`** | **`110 / 230 / 90` (`143.3`, `+16.5%`)** |
+| **`NVFP4-HCFP8`** (Full 4-bit) | `42.30 GiB` | `3.5699` (`+0.0223`) | `0.04910` (`0.0416–0.0566`) | `0.1948` | `92.68% / 99.64%` | `6038 / 4829 / 5892` | `110 / 242 / 90` (`147.3`, `+19.8%`) |
+
+- **Per-domain $D_{\mathrm{KL}}$ (`MIX8-32` vs `NVFP4`)**: Code `0.01806` vs `0.02033` (Top-1 `97.87%`), ZH Docs `0.02634` vs `0.03242` (`92.01%`), MATH-500 `0.04509` vs `0.04988` (`94.98%`), WikiText-2 `0.06447` vs `0.07143` (`89.91%`).
+- **Statistical paired test (`NVFP4 - MIX8-32`)**: $\Delta D_{\mathrm{KL}} = +0.00541 \pm 0.00071$ (95% CI `[+0.00404, +0.00678]`, $>7.5\sigma$), proving that keeping boundary layers `0–3` and `36–39` in `Q8_0` (`+3.0 GiB` over full `NVFP4`) cuts distribution drift by **11.0%** while retaining **`conv`/`prose` decode parity** (`110` / `90` tok/s) and **84%** of full `NVFP4`'s overall throughput gain.
+
+![Quantization Pareto and 4-Domain KLD](results/pareto_quant_kld_speed.png)
+
+### 3.6 Standard Public Benchmarks (`HumanEval+`, `MATH-500`, `256K` NIAH)
+
+Evaluated end-to-end against `serve.sh` (`HOST=127.0.0.1 VISION_MODE=off c=6`), with `HumanEval+` (164 tasks) graded by official `evalplus` and `MATH-500` (500 tasks) graded symbolically with HuggingFace `math_verify + sympy`. Under `low` effort, both packs used identical deterministic greedy sampling (`temperature=0.0, thinking_temperature=0.0, seed=42`) after confirming `0` truncations; `MATH-500 (high)` used our tuned `high` preset (`thinking_temperature=0.7, temperature=0.2, top_p=0.95, top_k=20, presence_penalty=0.3, seed=42`):
+
+| Benchmark | `Q8_0-HCFP8` (`low`) | `MIX8-32` (`low`) | `MIX8-32` (`high`) | Paired McNemar & Speed Telemetry (`MIX8` vs `Q8`) |
+| :--- | :---: | :---: | :---: | :--- |
+| **HumanEval (Base, 164)** | `93.29%` (`153/164`) | **`93.90%` (`154/164`)** | — | $p = 1.000$ (`150` both, `4` MIX8-only, `3` Q8-only) |
+| **HumanEval+ (Plus, 164)** | **`89.63%` (`147/164`)** (`CI 84.0–93.4%`) | `88.41%` (`145/164`) (`CI 82.6–92.5%`) | — | $p = 0.754$ (`141` both, `4` vs `6`); Latency **`8.52s`** vs `10.73s` (`64.0` vs `46.2 tok/s`) |
+| **MATH-500 (500 tasks)** | `97.60%` (`488/500`) (`CI 95.9–98.6%`) | `97.60%` (`488/500`) (`CI 95.9–98.6%`) | **`98.20%` (`491/500`)** (`CI 96.6–99.1%`) | `low` vs `low` $p = 1.000$ (`482` both, `6` vs `6`); Latency **`11.93s`** vs `15.33s` (`68.6` vs `50.5 tok/s`) |
+| **MATH-500 Level 1–5 (%)** | `100 / 96.7 / 99.0 / 96.9 / 97.0` | `100 / 98.9 / 100 / 96.9 / 94.8` | `100 / 97.8 / 98.1 / 99.2 / 97.0` | `high` vs `low`: $p = 0.549$; Level 5 recovers `94.8% -> 97.0%` (`0` truncations across all 1,500 runs) |
+| **256K Multi-Depth NIAH** | `256K` spot-check `4/5` (`~5,495 pp tok/s`)* | **`25/25 (100.0%)`** (`32K–256K × 5–95%`) | — | Cold `cached_tokens = 0` on all 30 cells; `256K` TTFT `56.8–64.4s` (`4,003–4,542 pp tok/s`) on `MIX8-32` |
+
+*\*Honest note on the single `Q8_0` `256K / 75%` miss: inspecting the raw output shows the model accurately located the exact `"secret calibration code for reactor sector S-2AA1"` phrase inside 257,746 tokens, then flagged the synthetic passkey line as an out-of-context prompt injection and refused to emit it. All `25/25` cells on `MIX8-32` (`32,768` through `256,000` target tokens, actual uncached `prompt_tokens` up to `257,800`) answered accurately.*
+
+| Public Benchmarks (`HumanEval+` & `MATH-500`) | 256K Multi-Depth NIAH Heatmap & Cold Prefill Scaling |
+| :---: | :---: |
+| ![Public Benchmarks Comparison](results/public_benchmarks_comparison.png) | ![256K NIAH Heatmap](results/niah_256k_heatmap.png) |
 
 ---
 
@@ -239,8 +274,8 @@ uv run python scripts/plot_pareto.py --results-dir results
 ├── benchmarks/          # 30-task quality suite + 28-task 4-effort reasoning suite
 ├── configs/             # Candidate sweep matrix
 ├── patches/             # Modular SM121/GB10 patches (01..04) + unified full patch
-├── results/             # Raw benchmark JSON/TXT telemetry and Pareto PNG charts
-├── scripts/             # serve.sh launcher, MIX8-32 repacker, speed/effort/quality/plot tools
+├── results/             # Raw benchmark JSON/TXT telemetry, KLD/EvalPlus/MATH-500/NIAH data & PNGs
+├── scripts/             # serve.sh, MIX8-32 repacker, KLD/PPL, HumanEval+, MATH-500, NIAH & plot tools
 ├── systemd/             # User-level systemd unit template (%h portable paths)
 ├── LICENSE              # MIT License
 ├── README.md            # English documentation

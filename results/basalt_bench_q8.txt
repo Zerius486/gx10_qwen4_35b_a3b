@@ -1,0 +1,10 @@
+basalt-bench  build ad2b420f50  power limit unknown
+
+| test      |  t/s | accept % | draft len |
+| --------- | ---: | -------: | --------: |
+| pp16384   | 5257 |        - |         - |
+| pp32768   | 4336 |        - |         - |
+| pp65536   | 5118 |        - |         - |
+| tg conv   |   91 |     58.4 |      2.66 |
+| tg struct |  193 |     93.8 |      6.94 |
+| tg prose  |   85 |     50.8 |      2.45 |

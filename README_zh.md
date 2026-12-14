@@ -26,6 +26,11 @@
   - 28 题四挡位思考难度套件（[benchmarks/suite_effort.json](benchmarks/suite_effort.json)，调优后采样预设 + `guard6` + 单通道 `think_close`）：
     - `MIX8-32`：`high` 达 **100.00% (28/28)**（`think/ans = 149.8 / 201.3 tok/s`，均值 `10.75s`）；`low` 达 **96.88% (27/28)**（`149.6 / 199.9 tok/s`，`8.25s`）。
     - `Q8_0-HCFP8`：`xhigh` 达 **96.88% (27/28)**、`off` 达 **92.71% (26/28)**（相比默认采样 `82.29` 提升 **+10.42 pp**）。
+  - 四域 KLD 分布校验与标准公开基准（`MIX8-32` vs `Q8_0`）：
+    - **4 域 `40,960` tokens Teacher-Forcing（2000× Bootstrap）**：`MIX8-32` 平均 $D_{\mathrm{KL}} = 0.04369$（`Top-1 = 92.94%`、`Top-5 = 99.71%`），较全 `NVFP4`（`0.04910`）显著减少 **11.0%** 漂移（$>7.5\sigma$）。
+    - **HumanEval+ (164 题)**：`MIX8-32` Base **`93.90%`** (`154/164`) / Plus **`88.41%`** (`145/164`)，与 `Q8_0` (`93.29%` / `89.63%`) McNemar 检验无统计差异（$p = 1.000 / 0.754$），均耗降低 **20.6%**。
+    - **MATH-500 (500 题，HuggingFace `math_verify + sympy`)**：`MIX8-32 (low)` **`97.60%` (`488/500`)**（`high` 达 **`98.20%` (`491/500`)**），与 `Q8_0 (low)` (`97.60%`) 严格持平（$p = 1.000$），平均延迟快 **22.2%**。
+    - **256K 多深度 NIAH（全冷启动 `cached_tokens = 0`）**：`MIX8-32` 在 `32K / 64K / 128K / 192K / 256K` × `5%–95%` 共 25 格实现 **`25/25 (100.0%)`** 全召回。
 
 ---
 
@@ -130,6 +135,39 @@
 | **`4K`** (缩放至 `4080` image tokens) | `1195.1 ms` | **`1032.0 ms`** | `-13.6%` |
 | **同图复传 / 跨会话（RAM `--media-cache` + `/dev/shm`）** | `376.6 ms` | **`4.1–4.5 ms`** | **`84×`** 加速；同对话续问 `TTFT = 0.3s` |
 
+### 3.6 三点量化保真度与速度帕累托（`Q8_0` → `MIX8-32` → `NVFP4`，[results/kld_ppl_summary.json](results/kld_ppl_summary.json)）
+
+为了在统计学上定量证明 `MIX8-32` 的精度无损性，我们利用 Basalt `bin/basalt --serve`（`score=0 score_top=256 ppl_t=16 --drafter dflash2 --kv int8`）对 **WikiText-2**（16 块）、**代码**（`HumanEval+` + SM121 CUDA 内核，8 块）、**MATH-500**（8 块）与**中文技术文档**（8 块）共 **40 个互不重叠的 1,024-token 文本块（`40,960` tokens）**做全分布 Teacher-Forcing 评分与 2,000 次 Chunk Bootstrap，并在同配置下跑齐三套权重的 `basalt-bench`（`-p 16384,32768,65536 -t conv,struct,prose`）：
+
+| 权重包 | 体积 | 4 域 PPL ($\Delta\mathrm{PPL}$) | Mean $D_{\mathrm{KL}}$ (95% CI) | $D_{\mathrm{KL}}$ p95 | Top-1 / Top-5 一致率 | `pp16k / pp32k / pp64k` (t/s) | `conv / struct / prose` (均值 t/s) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Q8_0-HCFP8`**（基准） | `57.29 GiB` | `3.5476`（基线） | `0` | `0` | `100% / 100%` | `5257 / 4336 / 5118` | `91 / 193 / 85` (`123.0`) |
+| **`MIX8-32-HCFP8`**（生产） | **`45.30 GiB`** | `3.5624` (`+0.0148`) | **`0.04369`** (`0.0370–0.0504`) | `0.1696` | **`92.94% / 99.71%`** | **`5909 / 4994 / 5724`** | **`110 / 230 / 90` (`143.3`, `+16.5%`)** |
+| **`NVFP4-HCFP8`**（全 4-bit） | `42.30 GiB` | `3.5699` (`+0.0223`) | `0.04910` (`0.0416–0.0566`) | `0.1948` | `92.68% / 99.64%` | `6038 / 4829 / 5892` | `110 / 242 / 90` (`147.3`, `+19.8%`) |
+
+- **分域 $D_{\mathrm{KL}}$（`MIX8-32` vs `NVFP4`）**：代码 `0.01806` vs `0.02033`（Top-1 `97.87%`）、中文文档 `0.02634` vs `0.03242`（`92.01%`）、MATH-500 `0.04509` vs `0.04988`（`94.98%`）、WikiText-2 `0.06447` vs `0.07143`（`89.91%`）。
+- **成对 Bootstrap 检验（`NVFP4 - MIX8-32`）**：$\Delta D_{\mathrm{KL}} = +0.00541 \pm 0.00071$（95% CI `[+0.00404, +0.00678]`，$>7.5\sigma$ 显著）。首尾各 4 层保 `Q8_0` 仅比全 `NVFP4` 多占 `3.0 GiB` 内存，即可削减 **11.0%** 的分布漂移，同时 `conv` / `prose` 解码速率与全 `NVFP4` 完全持平（`110` / `90` tok/s）。
+
+![量化精度与速度帕累托](results/pareto_quant_kld_speed.png)
+
+### 3.7 标准公开基准测试（`HumanEval+`、`MATH-500`、`256K` 多深度 NIAH）
+
+在 `serve.sh`（`HOST=127.0.0.1 VISION_MODE=off c=6`）下进行端到端对比：`HumanEval+`（164 题）由官方 `evalplus` 单测判分，`MATH-500`（500 题）由 HuggingFace `math_verify + sympy` 符号等价判分；`low` 挡位两款权重均采用完全相同的确定性贪心采样（`temperature=0.0, thinking_temperature=0.0, seed=42`，0 截断），`MATH-500 (high)` 采用生产推荐的 `high` 预设（`thinking_temperature=0.7, temperature=0.2, top_p=0.95, top_k=20, presence_penalty=0.3, seed=42`）：
+
+| 基准 | `Q8_0-HCFP8` (`low`) | `MIX8-32` (`low`) | `MIX8-32` (`high`) | McNemar 配对检验与吞吐遥测（`MIX8` vs `Q8`） |
+| :--- | :---: | :---: | :---: | :--- |
+| **HumanEval (Base, 164)** | `93.29%` (`153/164`) | **`93.90%` (`154/164`)** | — | $p = 1.000$（`150` 同对，`4` 仅 MIX8 对，`3` 仅 Q8 对） |
+| **HumanEval+ (Plus, 164)** | **`89.63%` (`147/164`)** (`CI 84.0–93.4%`) | `88.41%` (`145/164`) (`CI 82.6–92.5%`) | — | $p = 0.754$（`141` 同对，`4` vs `6`）；均耗 **`8.52s`** vs `10.73s`（`64.0` vs `46.2 tok/s`） |
+| **MATH-500 (500 题)** | `97.60%` (`488/500`) (`CI 95.9–98.6%`) | `97.60%` (`488/500`) (`CI 95.9–98.6%`) | **`98.20%` (`491/500`)** (`CI 96.6–99.1%`) | `low` vs `low` $p = 1.000$（`482` 同对，`6` vs `6`）；均耗 **`11.93s`** vs `15.33s`（`68.6` vs `50.5 tok/s`） |
+| **MATH-500 Level 1–5 (%)** | `100 / 96.7 / 99.0 / 96.9 / 97.0` | `100 / 98.9 / 100 / 96.9 / 94.8` | `100 / 97.8 / 98.1 / 99.2 / 97.0` | `high` vs `low` $p = 0.549$；Level 5 从 `94.8%` 拉回 `97.0%`（全部 1,500 次运行 `0` 截断） |
+| **256K 多深度 NIAH** | `256K` 抽检 `4/5` (`~5,495 pp tok/s`)* | **`25/25 (100.0%)`** (`32K–256K × 5–95%`) | — | 全部 30 格 `cached_tokens = 0`；`MIX8-32` 256K 冷首字 `56.8–64.4s`（`4,003–4,542 pp tok/s`） |
+
+*\*如实说明 `Q8_0` `256K / 75%` 唯一未通过的样本：模型在 257,746 tokens 中准确检索到了 `"secret calibration code for reactor sector S-2AA1"` 原句，但随即将其识别为“与周围语境无关的疑似提示注入”而主动拒答。`MIX8-32` 在 `32,768` 至 `256,000` 目标长度（实际未命中缓存 `prompt_tokens` 高达 `257,800`）全部 25 格均稳定通过。*
+
+| 公开基准对比（`HumanEval+` & `MATH-500`） | 256K 多深度 NIAH 召回热力图与冷预填充曲线 |
+| :---: | :---: |
+| ![公开基准对比](results/public_benchmarks_comparison.png) | ![256K NIAH 热力图](results/niah_256k_heatmap.png) |
+
 ---
 
 ## 4. 仓库结构
@@ -161,7 +199,15 @@
 │   ├── bench_speed.py               # 流式速度与 Host/GPU 遥测基准脚本
 │   ├── bench_effort.py              # 分阶段（think/answer）流式思考挡位评测与 AST 代码评分脚本
 │   ├── bench_quality.py             # 30 题确定性评测脚本
-│   └── plot_pareto.py               # 汇总表与帕累托绘图脚本
+│   ├── bench_kld_ppl.py             # 4 域 Teacher-Forcing KLD / PPL 分布保真度评测脚本
+│   ├── bench_humaneval_plus.py      # HumanEval+ (164 题) 生成与 EvalPlus Wilson/McNemar 汇总脚本
+│   ├── bench_math500.py             # MATH-500 (500 题) 生成与 math_verify/sympy 符号判分脚本
+│   ├── bench_niah_256k.py           # 32K–256K 多深度冷启动 NIAH 大海捞针评测脚本
+│   ├── parse_basalt_bench.py        # basalt-bench 三权重表结构化解析脚本
+│   ├── run_tier12_overnight.sh      # gx10 无人值守全套自动化评测主控脚本（含服务自恢复）
+│   ├── finalize_tier12_local.sh     # 本地 EvalPlus / math-verify 复核与图表终汇总脚本
+│   ├── plot_pareto.py               # 汇总表与帕累托绘图脚本
+│   └── plot_tier12_benchmarks.py    # 量化帕累托、公开基准与 256K NIAH 图表绘制脚本
 ├── systemd/
 │   └── basalt-qwen4.service         # 用户级 systemd 常驻服务模板（%h 可移植路径）
 ├── LICENSE                          # MIT License

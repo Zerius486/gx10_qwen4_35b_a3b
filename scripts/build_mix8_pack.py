@@ -12,14 +12,7 @@ import time
 import numpy as np
 import torch
 
-sys.path.insert(0, os.path.expanduser("~/Projects/basalt/tools"))
-sys.path.insert(0, os.path.expanduser("~/Projects/basalt/tools/convert"))
-
-import checkpoint as C
-import checkpoint_qwen35 as Q35
-import model_sections as S
-from model_file import ModelFile, ModelWriter
-
+DEFAULT_BASALT_DIR = os.path.expanduser("~/Projects/basalt")
 DEFAULT_SRC = os.path.expanduser("~/models/qwen4_35b_a3b/Qwen4-35B-A3B-Q8_0-HCFP8.basalt")
 DEFAULT_MIX = os.path.expanduser("~/models/qwen4_35b_a3b/Qwen4-35B-A3B-MIX8-32-HCFP8.basalt")
 SRC = DEFAULT_SRC
@@ -30,21 +23,71 @@ FF = 512
 N_LAYERS = 40
 N_EXP = 256
 
-Q8_GATE_BYTES = FF * (H // 32) * 34      # 1,114,112
-Q8_UP_BYTES = FF * (H // 32) * 34        # 1,114,112
-Q8_DOWN_BYTES = H * (FF // 32) * 34      # 1,114,112
-Q8_EXP_BYTES = Q8_GATE_BYTES + Q8_UP_BYTES + Q8_DOWN_BYTES  # 3,342,336
+Q8_GATE_BYTES = 0
+Q8_UP_BYTES = 0
+Q8_DOWN_BYTES = 0
+Q8_EXP_BYTES = 0
+FP4_EXP_BYTES = 0
 
-FP4_EXP_BYTES = 2 * FF * (H // 64) * 36 + H * (FF // 64) * 36 + 16  # 1,769,488
-assert FP4_EXP_BYTES == 1769488
+C = None
+Q35 = None
+S = None
+ModelFile = None
+ModelWriter = None
 
-DEVICE = torch.device("cuda")
-UE4M3_T = torch.tensor(Q35.UE4M3, device=DEVICE, dtype=torch.float32)
-E2M1_T = torch.tensor(Q35.E2M1, device=DEVICE, dtype=torch.float32)
-STEPS_SORTED = sorted(Q35.FP4Q_STEPS, key=abs)
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+UE4M3_T = None
+E2M1_T = None
+STEPS_SORTED: list[int] = []
 SIX = torch.tensor(6.0, device=DEVICE, dtype=torch.float32)
 MAX_E4M3 = torch.tensor(448.0, device=DEVICE, dtype=torch.float32)
 SCALE_DEN = torch.tensor(np.float32(6.0 * 448.0), device=DEVICE, dtype=torch.float32)
+
+
+def _init_basalt_modules(basalt_dir: str) -> None:
+    """Import Basalt converter helpers and quantization tables from --basalt-dir."""
+    global C, Q35, S, ModelFile, ModelWriter, UE4M3_T, E2M1_T, STEPS_SORTED
+    bdir = os.path.expanduser(basalt_dir)
+    for sub in ("tools", "tools/convert"):
+        p = os.path.join(bdir, sub)
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import checkpoint as _C
+    import checkpoint_qwen35 as _Q35
+    import model_sections as _S
+    from model_file import ModelFile as _MF, ModelWriter as _MW
+
+    C, Q35, S, ModelFile, ModelWriter = _C, _Q35, _S, _MF, _MW
+    UE4M3_T = torch.tensor(Q35.UE4M3, device=DEVICE, dtype=torch.float32)
+    E2M1_T = torch.tensor(Q35.E2M1, device=DEVICE, dtype=torch.float32)
+    STEPS_SORTED = sorted(Q35.FP4Q_STEPS, key=abs)
+
+
+def _configure_dims_from_meta(mf) -> dict[str, int]:
+    """Read model dimensions from ModelFile metadata and compute per-expert byte strides."""
+    global H, FF, N_LAYERS, N_EXP
+    global Q8_GATE_BYTES, Q8_UP_BYTES, Q8_DOWN_BYTES, Q8_EXP_BYTES, FP4_EXP_BYTES
+    meta = json.loads(mf.read("meta"))
+    kv = meta.get("gguf_kv") or {}
+    arch = str(kv.get("general.architecture", "qwen4exp"))
+    H = int(kv.get(f"{arch}.embedding_length", kv.get("qwen4exp.embedding_length", 2048)))
+    FF = int(kv.get(f"{arch}.expert_feed_forward_length", kv.get("qwen4exp.expert_feed_forward_length", 512)))
+    N_LAYERS = int(kv.get(f"{arch}.block_count", kv.get("qwen4exp.block_count", 40)))
+    N_EXP = int(kv.get(f"{arch}.expert_count", kv.get("qwen4exp.expert_count", 256)))
+
+    Q8_GATE_BYTES = FF * (H // 32) * 34
+    Q8_UP_BYTES = FF * (H // 32) * 34
+    Q8_DOWN_BYTES = H * (FF // 32) * 34
+    Q8_EXP_BYTES = Q8_GATE_BYTES + Q8_UP_BYTES + Q8_DOWN_BYTES
+    FP4_EXP_BYTES = 2 * FF * (H // 64) * 36 + H * (FF // 64) * 36 + 16
+    return {
+        "H": H,
+        "FF": FF,
+        "N_LAYERS": N_LAYERS,
+        "N_EXP": N_EXP,
+        "Q8_EXP_BYTES": Q8_EXP_BYTES,
+        "FP4_EXP_BYTES": FP4_EXP_BYTES,
+    }
 
 
 def q8_0_dequant_cpu_ref(raw_bytes: bytes, rows: int, cols: int) -> np.ndarray:
@@ -279,25 +322,38 @@ def build_pack(mf: ModelFile, out_path: str, nvfp4_layers: set[int], label: str)
 def main() -> None:
     global SRC, NVFP4_RAW
     parser = argparse.ArgumentParser(description="Repack Q8_0-HCFP8 MoE layers into MIX8-32 / NVFP4 packs.")
+    parser.add_argument("--basalt-dir", default=DEFAULT_BASALT_DIR, help="Path to Basalt source checkout")
     parser.add_argument("--src", default=DEFAULT_SRC, help="Source Q8_0-HCFP8 .basalt path")
     parser.add_argument("--out", default=DEFAULT_MIX, help="Output MIX8-32 .basalt path")
     parser.add_argument("--full-nvfp4-out", default="", help="Optional full-NVFP4 output .basalt path")
+    parser.add_argument("--check-dims", action="store_true", help="Inspect ModelFile metadata dimensions and exit")
     args = parser.parse_args()
 
+    _init_basalt_modules(args.basalt_dir)
     SRC = os.path.expanduser(args.src)
+    mf = ModelFile(SRC)
+    dims = _configure_dims_from_meta(mf)
+    if args.check_dims:
+        print(json.dumps(dims, indent=2))
+        return
+
     out_mix = os.path.expanduser(args.out)
     out_dir = os.path.dirname(os.path.abspath(out_mix))
     os.makedirs(out_dir, exist_ok=True)
     NVFP4_RAW = os.path.join(out_dir, ".nvfp4_experts_tmp.bin")
 
-    mf = ModelFile(SRC)
     try:
         run_self_test(mf)
         quantize_all_layers(mf)
         if args.full_nvfp4_out:
             build_pack(mf, os.path.expanduser(args.full_nvfp4_out), set(range(N_LAYERS)), "Qwen4-35B-A3B-NVFP4-HCFP8")
-        mix_nvfp4 = set(range(4, 36))
-        build_pack(mf, out_mix, mix_nvfp4, "Qwen4-35B-A3B-MIX8-32-HCFP8 (0-3,36-39 Q8_0; 4-35 NVFP4)")
+        mix_nvfp4 = set(range(4, N_LAYERS - 4))
+        build_pack(
+            mf,
+            out_mix,
+            mix_nvfp4,
+            f"Qwen4-35B-A3B-MIX8-{N_LAYERS - 8}-HCFP8 (0-3,{N_LAYERS - 4}-{N_LAYERS - 1} Q8_0; 4-{N_LAYERS - 5} NVFP4)",
+        )
     finally:
         if os.path.exists(NVFP4_RAW):
             os.unlink(NVFP4_RAW)
