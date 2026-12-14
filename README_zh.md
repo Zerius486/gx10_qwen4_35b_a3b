@@ -210,9 +210,7 @@
 │   └── plot_tier12_benchmarks.py    # 量化帕累托、公开基准与 256K NIAH 图表绘制脚本
 ├── systemd/
 │   └── basalt-qwen4.service         # 用户级 systemd 常驻服务模板（%h 可移植路径）
-├── start_linux.sh                   # Linux 一键启动脚本（硬件自适应 256K/64K、.venv/密钥初始化、--auto-build）
-├── start_windows.ps1                # Windows PowerShell 一键启动脚本（CUDA 13 DLL 路径注入、.venv/密钥初始化）
-├── start_windows.bat                # Windows 双击一键启动批处理包装器
+├── start_linux.sh                   # Linux / GB10 一键启动脚本（硬件自适应 256K/64K、.venv/密钥初始化、--auto-build）
 ├── LICENSE                          # MIT License
 ├── pyproject.toml
 ├── uv.lock
@@ -224,25 +222,17 @@
 
 ## 5. 快速一键启动与生产部署
 
-### 5.0 跨平台一键启动脚本（Linux & Windows）
+### 5.0 Linux / GB10 一键启动脚本
 
-仓根目录已提供开箱即用的跨平台启动脚本，自动探测显卡与内存并完成路径、Python 环境与 API 密钥初始化：
+仓根目录提供了开箱即用的 [start_linux.sh](start_linux.sh)，可自动探测显卡与内存规模并完成路径、`.venv` 与 API 密钥初始化：
 
-- **Linux（`x86_64 sm_120` 与 `ARM64 sm_121`）**：[start_linux.sh](start_linux.sh)
-  ```bash
-  ./start_linux.sh                     # 前台一键启动（>=96 GiB UMA 自动开 256K×8，否则安全降级 64K×4）
-  ./start_linux.sh --daemon            # 后台常驻启动并等待就绪探针
-  ./start_linux.sh --profile q8        # 切换全 Q8_0-HCFP8 权重包
-  ./start_linux.sh --auto-build        # 未找到 bin/basalt 时自动克隆编译 Zerius486/basalt_gx10
-  ./start_linux.sh --dry-run           # 仅输出硬件识别结果与完整启动命令（不实际拉起进程）
-  ```
-- **Windows（`x64 sm_120` 与 `Windows on Arm sm_121`）**：双击 [start_windows.bat](start_windows.bat) 或运行 [start_windows.ps1](start_windows.ps1)
-  ```powershell
-  .\start_windows.ps1                          # 前台启动（127.0.0.1:8000）
-  .\start_windows.ps1 -Profile q8 -VisionMode off
-  .\start_windows.ps1 -DryRun
-  ```
-  自动前置注入 CUDA 13 运行库（`bin` / `bin\x64` / `bin\arm64`，避免缺失 DLL 报 `0xC0000135` 闪退）、按需创建 `<basalt>\.venv`、检测可选 FFmpeg 共享库、生成 `%USERPROFILE%\.basalt_api_key` 并按系统内存自动配置上下文与缓存上限。*（注：本文全部基准测试均在 Linux GB10 原生环境实测，Windows 启动脚本依据 Basalt 官方 Windows `sm_120`/`sm_121` 运行要求编写。）*
+```bash
+./start_linux.sh                     # 前台一键启动（>=96 GiB UMA 自动开 256K×8，否则安全降级 64K×4）
+./start_linux.sh --daemon            # 后台常驻启动并等待就绪探针
+./start_linux.sh --profile q8        # 切换全 Q8_0-HCFP8 权重包
+./start_linux.sh --auto-build        # 未找到 bin/basalt 时自动克隆编译 Zerius486/basalt_gx10
+./start_linux.sh --dry-run           # 仅输出硬件识别结果与完整启动命令（不实际拉起进程）
+```
 
 ### 5.1 服务端常驻配置（GB10 / GX10）
 
