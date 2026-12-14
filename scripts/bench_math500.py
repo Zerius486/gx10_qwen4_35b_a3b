@@ -179,6 +179,14 @@ async def _run_one(
         payload["top_k"] = args.top_k
     if args.presence_penalty is not None:
         payload["presence_penalty"] = args.presence_penalty
+    if args.min_p is not None:
+        payload["min_p"] = args.min_p
+    if args.dynatemp_min is not None:
+        payload["dynatemp_min"] = args.dynatemp_min
+    if args.dynatemp_max is not None:
+        payload["dynatemp_max"] = args.dynatemp_max
+    if args.dynatemp_exponent is not None:
+        payload["dynatemp_exponent"] = args.dynatemp_exponent
     if args.seed is not None:
         payload["seed"] = args.seed
 
@@ -444,6 +452,10 @@ def main() -> None:
     g.add_argument("--top-p", type=float, default=None)
     g.add_argument("--top-k", type=int, default=None)
     g.add_argument("--presence-penalty", type=float, default=None)
+    g.add_argument("--min-p", type=float, default=None)
+    g.add_argument("--dynatemp-min", type=float, default=None)
+    g.add_argument("--dynatemp-max", type=float, default=None)
+    g.add_argument("--dynatemp-exponent", type=float, default=None)
     g.add_argument("--seed", type=int, default=42)
     g.add_argument("--timeout-s", type=float, default=600.0)
     g.add_argument("--limit", type=int, default=0)

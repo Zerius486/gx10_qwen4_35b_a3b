@@ -164,6 +164,14 @@ async def _stream_item(
         payload["top_k"] = args.top_k
     if args.presence_penalty is not None:
         payload["presence_penalty"] = args.presence_penalty
+    if args.min_p is not None:
+        payload["min_p"] = args.min_p
+    if args.dynatemp_min is not None:
+        payload["dynatemp_min"] = args.dynatemp_min
+    if args.dynatemp_max is not None:
+        payload["dynatemp_max"] = args.dynatemp_max
+    if args.dynatemp_exponent is not None:
+        payload["dynatemp_exponent"] = args.dynatemp_exponent
     if args.reasoning_budget_tokens is not None:
         payload["reasoning_budget_tokens"] = args.reasoning_budget_tokens
     if args.seed is not None:
@@ -360,6 +368,10 @@ async def _run_suite(args: argparse.Namespace) -> dict[str, object]:
             "top_p": args.top_p,
             "top_k": args.top_k,
             "presence_penalty": args.presence_penalty,
+            "min_p": args.min_p,
+            "dynatemp_min": args.dynatemp_min,
+            "dynatemp_max": args.dynatemp_max,
+            "dynatemp_exponent": args.dynatemp_exponent,
             "reasoning_budget_tokens": args.reasoning_budget_tokens,
             "seed": args.seed,
             "use_grammar": args.use_grammar,
@@ -401,6 +413,10 @@ def main() -> None:
     parser.add_argument("--top-p", type=float, default=None)
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--presence-penalty", type=float, default=None)
+    parser.add_argument("--min-p", type=float, default=None)
+    parser.add_argument("--dynatemp-min", type=float, default=None)
+    parser.add_argument("--dynatemp-max", type=float, default=None)
+    parser.add_argument("--dynatemp-exponent", type=float, default=None)
     parser.add_argument("--reasoning-budget-tokens", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--use-grammar", action="store_true")

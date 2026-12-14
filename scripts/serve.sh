@@ -19,6 +19,7 @@ PORT="${PORT:-8000}"
 MAX_RUNNING="${MAX_RUNNING:-8}"
 MAX_CONTEXT="${MAX_CONTEXT:-262144}"
 KV_CACHE="${KV_CACHE:-int8}"
+MORE_SAMPLERS="${MORE_SAMPLERS:-off}"
 PREFILL_CHUNK="${PREFILL_CHUNK:-32768}"
 VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-4096}"
 VISION_MODE="${VISION_MODE:-0}"
@@ -59,7 +60,7 @@ Environment overrides:
   API_KEY_FILE (default ~/.basalt_api_key),
   ALLOWED_HOSTS (comma-separated allowed Host headers, e.g. 100.x.y.z,your-host.ts.net,your-host),
   CORS_ORIGIN,
-  MAX_RUNNING, MAX_CONTEXT, KV_CACHE (default int8), PREFILL_CHUNK, EXP_FLAGS,
+  MAX_RUNNING, MAX_CONTEXT, KV_CACHE (default int8), MORE_SAMPLERS (on|off, default off), PREFILL_CHUNK, EXP_FLAGS,
   VISION_MODE (0|dynamic|cpu|off, default 0 = resident GPU 0 sidecar),
   MEDIA_CACHE (default 1), VIDEO_MAX_TOKENS (default empty = model dialect 12288),
   VISION_TMPDIR (default /dev/shm),
@@ -87,6 +88,7 @@ build_serve_args() {
     --max-context "$MAX_CONTEXT"
     --vram-reserve-mib "$VRAM_RESERVE_MIB"
     --mmap-experts
+    --more-samplers "$MORE_SAMPLERS"
     --prefill "$PREFILL_CHUNK"
     --prompt-cache "$PROMPT_CACHE"
     --prompt-cache-every "$PROMPT_CACHE_EVERY"
