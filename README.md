@@ -137,6 +137,21 @@ Evaluated end-to-end against `serve.sh` (`HOST=127.0.0.1 VISION_MODE=off c=6`), 
 | :---: | :---: |
 | ![Public Benchmarks Comparison](results/public_benchmarks_comparison.png) | ![256K NIAH Heatmap](results/niah_256k_heatmap.png) |
 
+### 3.7 Explored & Not-Adopted Optimizations (Empirical Negative Results)
+
+Before locking the production `MIX8-32 + int8 KV + DraftPolicy` configuration, three additional optimization hypotheses were benchmarked end-to-end on GB10 and deliberately rejected based on empirical evidence:
+
+| Candidate Optimization | Result vs Production Baseline | Verdict & Root Cause | Telemetry / Data |
+| :--- | :--- | :--- | :--- |
+| **Lower-bit KV Formats (`k8v5`, `k8v4`, `nvfp4`)** | `k8v5`/`k8v4` pass `256K` NIAH (`5/5`), yet `pp64k` drops to `4166` / `4532 t/s` (`-28%` / `-22%` vs `int8`'s `5811`), `256K` TTFT rises `43.3s -> 57.1s / 56.0s`, decode drops `141.3 -> 137.7 / 137.0 t/s`. `nvfp4` KV adds `+13.9%` drift ($D_{\mathrm{KL}} = 0.049435$, `+0.00603 ± 0.00076`). | **Not adopted (`int8` stays default)**: `k8v5`/`k8v4` lack fused v3 `launch_warp` prompt kernels in `qsa_prompt_attn_body.inc` and fall back to slower kernels; `int8` takes only `2.58 GiB` per full `256K` slot at $D_{\mathrm{KL}} = 0.043404$. | [kv_sweep_summary.json](results/kv_sweep_summary.json), [kv_sweep_kld.json](results/kv_sweep_kld.json) |
+| **`--route-tail-skip 5` under `--mmap-experts`** | `pp16k=5823`, `conv/struct/prose = 102/228/91` (`mean = 140.3 t/s` vs `141.3` baseline). | **Not adopted**: no-op under zero-copy `--mmap-experts` where tail skipping does not trigger PCIe tier avoidance. | [kv_sweep_summary.json](results/kv_sweep_summary.json) |
+| **40-Layer KLD Sensitivity Reshuffling (`MIX8-Opt`)** | Single-layer `NVFP4 -> Q8_0` scan finds flat layer sensitivity (max single-layer gain `+0.002212`). At the same `45.30 GiB` (8 `Q8_0` layers), `MIX8-Opt` (`[1,4,10,14,15,19,21,24]`) scores $D_{\mathrm{KL}} = 0.043219$ vs boundary `MIX8-32` (`[0-3,36-39]`) $0.043404$ (paired diff `-0.000185 ± 0.000626`, 95% CI `[-0.00146, +0.00102]`), slightly worse on ZH docs. | **Not adopted (`MIX8-32` stays default)**: statistically tied at 8-layer budget. (Keeping 12 `Q8_0` layers `MIX12-Opt` at `46.80 GiB` cuts $D_{\mathrm{KL}}$ by `-9.2%` to `0.039430` via `build_mix8_pack.py --q8-layers`.) | [layer_sensitivity_40l.json](results/layer_sensitivity_40l.json), [mix8_opt_kld_comparison.json](results/mix8_opt_kld_comparison.json) |
+| **Diffusion Draft Tree / UBTree (`DDT`) in `qwen4exp`** | On real `DFlash2` outputs (`candidate_tree`), solo MoE verify scales at `~1.8 ms/node` (`T=1: 16.22 ms`, `T=4: 25.57 ms`, `T=8: 32.17 ms`, `T=16: 41.81 ms`). Against Basalt's `DraftPolicy` Adaptive `Chain(1..8)` (`avg T = 3.7–4.4`), Fixed `Tree(8)` drops `-4.5%` (`conv_t06`) and `-7.1% ~ -11.9%` (`prose`), Fixed `Tree(16)` drops `-10% ~ -28%`, and calibrated Adaptive `Tree(1..8)` sits at `-2.8% ~ +3.9%` (oracle bound `0% ~ +4.4%` with `88%–95%` causal/single fallback). | **Not adopted**: `256`-expert top-8 MoE unique-expert expansion at `273 GB/s` makes tree verification too expensive per branch node relative to small dense models; near-zero net ceiling after tree overhead. | [ddt_latency_sweep.json](results/ddt_latency_sweep.json), [ddt_phase_a_summary.json](results/ddt_phase_a_summary.json), [ddt_adaptive_gate.json](results/ddt_adaptive_gate.json) |
+
+| KV Format & Long-Context Sweep | 40-Layer Sensitivity & Multi-Budget Pareto | DDT (UBTree) GB10 Feasibility |
+| :---: | :---: | :---: |
+| ![KV Sweep Comparison](results/kv_sweep_comparison.png) | ![40-Layer Sensitivity Scan](results/layer_sensitivity_40l.png) | ![DDT GB10 Feasibility](results/ddt_gb10_feasibility.png) |
+
 ---
 
 ## 4. Quick Start on GB10 / DGX Spark / GX10

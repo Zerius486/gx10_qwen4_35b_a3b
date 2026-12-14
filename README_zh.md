@@ -168,6 +168,21 @@
 | :---: | :---: |
 | ![公开基准对比](results/public_benchmarks_comparison.png) | ![256K NIAH 热力图](results/niah_256k_heatmap.png) |
 
+### 3.8 已探索但未采纳的优化方向（实证负面结论）
+
+在确定最终生产基线（`MIX8-32 + int8 KV + DraftPolicy`）之前，我们在同台 GB10 上对以下三条候选优化路径做了端到端实测验证，因实测无净收益或明显回退而明确归档放弃：
+
+| 候选优化方向 | 相对生产基线的实测表现 | 结论与根因分析 | 数据与脚本 |
+| :--- | :--- | :--- | :--- |
+| **低比特 KV 格式（`k8v5`、`k8v4`、`nvfp4`）** | `k8v5` / `k8v4` 虽能全过 `256K` NIAH（`5/5`），但 `pp64k` 从 `int8` 的 `5811` 跌至 `4166` / `4532 t/s`（`-28%` / `-22%`），`256K` 首字从 `43.3s` 慢至 `57.1s` / `56.0s`，均值解码从 `141.3` 降至 `137.7` / `137.0 t/s`；`nvfp4` KV 带来 `+13.9%` 漂移（$D_{\mathrm{KL}} = 0.049435$，`+0.00603 ± 0.00076`）。 | **不采纳（保留 `int8` 默认）**：`qsa_prompt_attn_body.inc` 缺少 `k8v5`/`k8v4` 的融合 v3 `launch_warp` 算子路径而回退到慢速核；`int8` 单 256K 槽仅占 `2.58 GiB` 且 $D_{\mathrm{KL}} = 0.043404$ 全面占优。 | [kv_sweep_summary.json](results/kv_sweep_summary.json), [kv_sweep_kld.json](results/kv_sweep_kld.json) |
+| **`--mmap-experts` 下启用 `--route-tail-skip 5`** | `pp16k = 5823 t/s`，`conv/struct/prose = 102/228/91`（均值 `140.3 t/s` vs `141.3`）。 | **不采纳**：零拷贝 `--mmap-experts` 模式下不触发主机侧层级卸载逃逸，实质为空操作。 | [kv_sweep_summary.json](results/kv_sweep_summary.json) |
+| **40 层 KLD 敏感度重排（`MIX8-Opt`）** | 全 40 层单层 `NVFP4 -> Q8_0` 扫描无显著离群层（单层最大收益 `+0.002212`）。同为 8 层 `Q8_0`（`45.30 GiB`），`MIX8-Opt`（`[1,4,10,14,15,19,21,24]`）的 $D_{\mathrm{KL}} = 0.043219$，相对首尾 `MIX8-32`（`0.043404`）配对差仅 `-0.000185 ± 0.000626`（95% CI `[-0.00146, +0.00102]`），且中文域略有倒退。 | **不采纳（保留 `MIX8-32` 默认）**：同预算下无显著差异。（若预算放宽至 12 层 `MIX12-Opt`、`46.80 GiB`，可通过 `build_mix8_pack.py --q8-layers` 将 $D_{\mathrm{KL}}$ 再降 `-9.2%` 至 `0.039430`。） | [layer_sensitivity_40l.json](results/layer_sensitivity_40l.json), [mix8_opt_kld_comparison.json](results/mix8_opt_kld_comparison.json) |
+| **Diffusion Draft Tree / UBTree（`DDT`）** | 基于真实 `DFlash2` 输出与 `candidate_tree` 实测：GB10 MoE 单窗耗时在 `T=2..8` 呈 `~1.8 ms/节点` 陡升（`T=1: 16.22 ms -> T=4: 25.57 ms -> T=8: 32.17 ms -> T=16: 41.81 ms`）。对齐线上 `DraftPolicy` 自适应 `Chain(1..8)`（`avg T = 3.7–4.4`）后，固定 `Tree(8)` 在 `conv_t06` 与 `prose` 反而倒退 `-4.5%` 与 `-7.1% ~ -11.9%`，固定 `Tree(16)` 倒退 `-10% ~ -28%`；校准后的自适应 `Tree(1..8)` 仅 `-2.8% ~ +3.9%`（Oracle 上界 `0% ~ +4.4%` 且 `88%–95%` 步退回单链）。 | **不采纳（不改写 `qwen4exp` 验证核）**：256 专家 top-8 MoE 每增 1 个分支节点都会放大层内唯一专家读取，在 `273 GB/s` 带宽下不具备 Dense 模型的低成本扩树条件，扣除树开销后净收益接近零。 | [ddt_latency_sweep.json](results/ddt_latency_sweep.json), [ddt_phase_a_summary.json](results/ddt_phase_a_summary.json), [ddt_adaptive_gate.json](results/ddt_adaptive_gate.json) |
+
+| KV 格式与长文本横评 | 40 层单层敏感度与多预算帕累托 | GB10 MoE 下 DDT/UBTree 可行性 |
+| :---: | :---: | :---: |
+| ![KV 格式横评](results/kv_sweep_comparison.png) | ![40 层敏感度扫描](results/layer_sensitivity_40l.png) | ![DDT 可行性对比](results/ddt_gb10_feasibility.png) |
+
 ---
 
 ## 4. 仓库结构

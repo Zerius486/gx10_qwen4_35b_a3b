@@ -1,0 +1,749 @@
+{
+  "benchmark": "ddt_phase_a_empirical_gate",
+  "window_latency_ms": {
+    "1": {
+      "median_ms": 16.118,
+      "source": "solo_direct"
+    },
+    "5": {
+      "median_ms": 25.413,
+      "source": "solo_direct"
+    },
+    "6": {
+      "median_ms": 27.042,
+      "source": "solo_direct"
+    },
+    "8": {
+      "median_ms": 30.181,
+      "source": "solo_direct",
+      "batch_interp_8_ms": 32.554
+    },
+    "12": {
+      "median_ms": 34.255,
+      "batch_interp_ms": 36.628,
+      "source": "solo8_plus_piecewise_batch_delta"
+    },
+    "16": {
+      "median_ms": 39.511,
+      "batch_interp_ms": 41.885,
+      "source": "solo8_plus_piecewise_batch_delta"
+    },
+    "20": {
+      "median_ms": 44.967,
+      "batch_interp_ms": 47.34,
+      "source": "solo8_plus_piecewise_batch_delta"
+    },
+    "24": {
+      "median_ms": 49.871,
+      "batch_interp_ms": 52.244,
+      "source": "solo8_plus_piecewise_batch_delta"
+    }
+  },
+  "fixtures": {
+    "conv_greedy": {
+      "n_tokens": 300,
+      "chain8": {
+        "steps": 93,
+        "tokens_covered": 294,
+        "mean_drafts_accepted": 2.161290322580645,
+        "mat_tokens_per_step": 3.161290322580645,
+        "matched_hist": {
+          "0": 24,
+          "1": 21,
+          "2": 18,
+          "3": 11,
+          "4": 5,
+          "5": 2,
+          "6": 3,
+          "7": 9
+        }
+      },
+      "trees": {
+        "8": {
+          "tree_size": 8,
+          "steps": 83,
+          "tokens_covered": 298,
+          "mean_drafts_accepted": 2.5903614457831323,
+          "mat_tokens_per_step": 3.5903614457831323,
+          "mean_tree_depth": 4.698795180722891,
+          "mean_nonchain_nodes": 2.5783132530120483,
+          "steps_tree_gt_chain": 26,
+          "pct_steps_tree_gt_chain": 31.325301204819276,
+          "matched_hist": {
+            "0": 13,
+            "1": 15,
+            "2": 18,
+            "3": 14,
+            "4": 8,
+            "5": 5,
+            "6": 5,
+            "7": 5
+          },
+          "latency_ms": 30.181,
+          "latency_ratio_vs_8": 1.0,
+          "predicted_net_speedup": 1.1357
+        },
+        "12": {
+          "tree_size": 12,
+          "steps": 74,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 2.972972972972973,
+          "mat_tokens_per_step": 3.972972972972973,
+          "mean_tree_depth": 5.337837837837838,
+          "mean_nonchain_nodes": 6.027027027027027,
+          "steps_tree_gt_chain": 27,
+          "pct_steps_tree_gt_chain": 36.486486486486484,
+          "matched_hist": {
+            "0": 8,
+            "1": 12,
+            "2": 15,
+            "3": 14,
+            "4": 8,
+            "5": 5,
+            "6": 5,
+            "7": 7
+          },
+          "latency_ms": 34.255,
+          "latency_ratio_vs_8": 1.135,
+          "predicted_net_speedup": 1.1073
+        },
+        "16": {
+          "tree_size": 16,
+          "steps": 72,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 3.0833333333333335,
+          "mat_tokens_per_step": 4.083333333333334,
+          "mean_tree_depth": 5.5,
+          "mean_nonchain_nodes": 9.5,
+          "steps_tree_gt_chain": 31,
+          "pct_steps_tree_gt_chain": 43.05555555555556,
+          "matched_hist": {
+            "0": 7,
+            "1": 12,
+            "2": 13,
+            "3": 16,
+            "4": 5,
+            "5": 7,
+            "6": 3,
+            "7": 9
+          },
+          "latency_ms": 39.511,
+          "latency_ratio_vs_8": 1.3091,
+          "predicted_net_speedup": 0.9867
+        },
+        "20": {
+          "tree_size": 20,
+          "steps": 70,
+          "tokens_covered": 295,
+          "mean_drafts_accepted": 3.2142857142857144,
+          "mat_tokens_per_step": 4.214285714285714,
+          "mean_tree_depth": 5.785714285714286,
+          "mean_nonchain_nodes": 12.657142857142857,
+          "steps_tree_gt_chain": 31,
+          "pct_steps_tree_gt_chain": 44.285714285714285,
+          "matched_hist": {
+            "0": 6,
+            "1": 14,
+            "2": 13,
+            "3": 11,
+            "4": 5,
+            "5": 5,
+            "6": 5,
+            "7": 11
+          },
+          "latency_ms": 44.967,
+          "latency_ratio_vs_8": 1.4899,
+          "predicted_net_speedup": 0.8947
+        },
+        "24": {
+          "tree_size": 24,
+          "steps": 70,
+          "tokens_covered": 296,
+          "mean_drafts_accepted": 3.2285714285714286,
+          "mat_tokens_per_step": 4.228571428571429,
+          "mean_tree_depth": 6.0,
+          "mean_nonchain_nodes": 16.15714285714286,
+          "steps_tree_gt_chain": 33,
+          "pct_steps_tree_gt_chain": 47.142857142857146,
+          "matched_hist": {
+            "0": 8,
+            "1": 13,
+            "2": 12,
+            "3": 8,
+            "4": 6,
+            "5": 7,
+            "6": 6,
+            "7": 10
+          },
+          "latency_ms": 49.871,
+          "latency_ratio_vs_8": 1.6524,
+          "predicted_net_speedup": 0.8095
+        }
+      }
+    },
+    "conv_t06": {
+      "n_tokens": 300,
+      "chain8": {
+        "steps": 118,
+        "tokens_covered": 297,
+        "mean_drafts_accepted": 1.5169491525423728,
+        "mat_tokens_per_step": 2.516949152542373,
+        "matched_hist": {
+          "0": 43,
+          "1": 31,
+          "2": 17,
+          "3": 11,
+          "4": 8,
+          "5": 2,
+          "6": 3,
+          "7": 3
+        }
+      },
+      "trees": {
+        "8": {
+          "tree_size": 8,
+          "steps": 101,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 1.9405940594059405,
+          "mat_tokens_per_step": 2.9405940594059405,
+          "mean_tree_depth": 3.9504950495049505,
+          "mean_nonchain_nodes": 3.495049504950495,
+          "steps_tree_gt_chain": 30,
+          "pct_steps_tree_gt_chain": 29.702970297029704,
+          "matched_hist": {
+            "0": 21,
+            "1": 22,
+            "2": 26,
+            "3": 18,
+            "4": 8,
+            "5": 2,
+            "6": 2,
+            "7": 2
+          },
+          "latency_ms": 30.181,
+          "latency_ratio_vs_8": 1.0,
+          "predicted_net_speedup": 1.1683
+        },
+        "12": {
+          "tree_size": 12,
+          "steps": 94,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 2.1595744680851063,
+          "mat_tokens_per_step": 3.1595744680851063,
+          "mean_tree_depth": 4.627659574468085,
+          "mean_nonchain_nodes": 6.946808510638298,
+          "steps_tree_gt_chain": 33,
+          "pct_steps_tree_gt_chain": 35.1063829787234,
+          "matched_hist": {
+            "0": 17,
+            "1": 20,
+            "2": 23,
+            "3": 17,
+            "4": 8,
+            "5": 3,
+            "6": 3,
+            "7": 3
+          },
+          "latency_ms": 34.255,
+          "latency_ratio_vs_8": 1.135,
+          "predicted_net_speedup": 1.106
+        },
+        "16": {
+          "tree_size": 16,
+          "steps": 93,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 2.193548387096774,
+          "mat_tokens_per_step": 3.193548387096774,
+          "mean_tree_depth": 5.043010752688172,
+          "mean_nonchain_nodes": 10.35483870967742,
+          "steps_tree_gt_chain": 34,
+          "pct_steps_tree_gt_chain": 36.55913978494624,
+          "matched_hist": {
+            "0": 16,
+            "1": 20,
+            "2": 23,
+            "3": 17,
+            "4": 9,
+            "5": 0,
+            "6": 5,
+            "7": 3
+          },
+          "latency_ms": 39.511,
+          "latency_ratio_vs_8": 1.3091,
+          "predicted_net_speedup": 0.9692
+        },
+        "20": {
+          "tree_size": 20,
+          "steps": 90,
+          "tokens_covered": 298,
+          "mean_drafts_accepted": 2.311111111111111,
+          "mat_tokens_per_step": 3.311111111111111,
+          "mean_tree_depth": 5.444444444444445,
+          "mean_nonchain_nodes": 13.877777777777778,
+          "steps_tree_gt_chain": 40,
+          "pct_steps_tree_gt_chain": 44.44444444444444,
+          "matched_hist": {
+            "0": 11,
+            "1": 25,
+            "2": 18,
+            "3": 17,
+            "4": 10,
+            "5": 3,
+            "6": 1,
+            "7": 5
+          },
+          "latency_ms": 44.967,
+          "latency_ratio_vs_8": 1.4899,
+          "predicted_net_speedup": 0.883
+        },
+        "24": {
+          "tree_size": 24,
+          "steps": 89,
+          "tokens_covered": 298,
+          "mean_drafts_accepted": 2.348314606741573,
+          "mat_tokens_per_step": 3.348314606741573,
+          "mean_tree_depth": 5.820224719101123,
+          "mean_nonchain_nodes": 17.59550561797753,
+          "steps_tree_gt_chain": 42,
+          "pct_steps_tree_gt_chain": 47.19101123595506,
+          "matched_hist": {
+            "0": 11,
+            "1": 24,
+            "2": 19,
+            "3": 14,
+            "4": 12,
+            "5": 2,
+            "6": 2,
+            "7": 5
+          },
+          "latency_ms": 49.871,
+          "latency_ratio_vs_8": 1.6524,
+          "predicted_net_speedup": 0.8051
+        }
+      }
+    },
+    "struct_greedy": {
+      "n_tokens": 301,
+      "chain8": {
+        "steps": 40,
+        "tokens_covered": 294,
+        "mean_drafts_accepted": 6.35,
+        "mat_tokens_per_step": 7.35,
+        "matched_hist": {
+          "0": 1,
+          "1": 1,
+          "2": 0,
+          "3": 1,
+          "4": 2,
+          "5": 0,
+          "6": 3,
+          "7": 32
+        }
+      },
+      "trees": {
+        "8": {
+          "tree_size": 8,
+          "steps": 39,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 6.538461538461538,
+          "mat_tokens_per_step": 7.538461538461538,
+          "mean_tree_depth": 6.846153846153846,
+          "mean_nonchain_nodes": 0.23076923076923078,
+          "steps_tree_gt_chain": 0,
+          "pct_steps_tree_gt_chain": 0.0,
+          "matched_hist": {
+            "0": 1,
+            "1": 0,
+            "2": 0,
+            "3": 1,
+            "4": 2,
+            "5": 0,
+            "6": 1,
+            "7": 34
+          },
+          "latency_ms": 30.181,
+          "latency_ratio_vs_8": 1.0,
+          "predicted_net_speedup": 1.0256
+        },
+        "12": {
+          "tree_size": 12,
+          "steps": 40,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 6.35,
+          "mat_tokens_per_step": 7.35,
+          "mean_tree_depth": 6.875,
+          "mean_nonchain_nodes": 2.275,
+          "steps_tree_gt_chain": 1,
+          "pct_steps_tree_gt_chain": 2.5,
+          "matched_hist": {
+            "0": 1,
+            "1": 1,
+            "2": 0,
+            "3": 0,
+            "4": 3,
+            "5": 1,
+            "6": 2,
+            "7": 32
+          },
+          "latency_ms": 34.255,
+          "latency_ratio_vs_8": 1.135,
+          "predicted_net_speedup": 0.8811
+        },
+        "16": {
+          "tree_size": 16,
+          "steps": 40,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 6.35,
+          "mat_tokens_per_step": 7.35,
+          "mean_tree_depth": 6.925,
+          "mean_nonchain_nodes": 3.9,
+          "steps_tree_gt_chain": 1,
+          "pct_steps_tree_gt_chain": 2.5,
+          "matched_hist": {
+            "0": 1,
+            "1": 1,
+            "2": 0,
+            "3": 0,
+            "4": 3,
+            "5": 1,
+            "6": 2,
+            "7": 32
+          },
+          "latency_ms": 39.511,
+          "latency_ratio_vs_8": 1.3091,
+          "predicted_net_speedup": 0.7639
+        },
+        "20": {
+          "tree_size": 20,
+          "steps": 40,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 6.35,
+          "mat_tokens_per_step": 7.35,
+          "mean_tree_depth": 6.95,
+          "mean_nonchain_nodes": 5.275,
+          "steps_tree_gt_chain": 2,
+          "pct_steps_tree_gt_chain": 5.0,
+          "matched_hist": {
+            "0": 2,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 3,
+            "5": 1,
+            "6": 1,
+            "7": 33
+          },
+          "latency_ms": 44.967,
+          "latency_ratio_vs_8": 1.4899,
+          "predicted_net_speedup": 0.6712
+        },
+        "24": {
+          "tree_size": 24,
+          "steps": 40,
+          "tokens_covered": 294,
+          "mean_drafts_accepted": 6.35,
+          "mat_tokens_per_step": 7.35,
+          "mean_tree_depth": 6.975,
+          "mean_nonchain_nodes": 6.85,
+          "steps_tree_gt_chain": 2,
+          "pct_steps_tree_gt_chain": 5.0,
+          "matched_hist": {
+            "0": 2,
+            "1": 0,
+            "2": 0,
+            "3": 0,
+            "4": 3,
+            "5": 1,
+            "6": 1,
+            "7": 33
+          },
+          "latency_ms": 49.871,
+          "latency_ratio_vs_8": 1.6524,
+          "predicted_net_speedup": 0.6052
+        }
+      }
+    },
+    "prose_greedy": {
+      "n_tokens": 300,
+      "chain8": {
+        "steps": 129,
+        "tokens_covered": 295,
+        "mean_drafts_accepted": 1.2868217054263567,
+        "mat_tokens_per_step": 2.2868217054263567,
+        "matched_hist": {
+          "0": 45,
+          "1": 43,
+          "2": 23,
+          "3": 9,
+          "4": 3,
+          "5": 1,
+          "6": 2,
+          "7": 3
+        }
+      },
+      "trees": {
+        "8": {
+          "tree_size": 8,
+          "steps": 118,
+          "tokens_covered": 295,
+          "mean_drafts_accepted": 1.5,
+          "mat_tokens_per_step": 2.5,
+          "mean_tree_depth": 4.406779661016949,
+          "mean_nonchain_nodes": 2.9661016949152543,
+          "steps_tree_gt_chain": 21,
+          "pct_steps_tree_gt_chain": 17.796610169491526,
+          "matched_hist": {
+            "0": 32,
+            "1": 38,
+            "2": 24,
+            "3": 11,
+            "4": 8,
+            "5": 4,
+            "6": 1,
+            "7": 0
+          },
+          "latency_ms": 30.181,
+          "latency_ratio_vs_8": 1.0,
+          "predicted_net_speedup": 1.0932
+        },
+        "12": {
+          "tree_size": 12,
+          "steps": 113,
+          "tokens_covered": 295,
+          "mean_drafts_accepted": 1.6106194690265487,
+          "mat_tokens_per_step": 2.610619469026549,
+          "mean_tree_depth": 5.212389380530974,
+          "mean_nonchain_nodes": 6.238938053097345,
+          "steps_tree_gt_chain": 25,
+          "pct_steps_tree_gt_chain": 22.123893805309734,
+          "matched_hist": {
+            "0": 25,
+            "1": 39,
+            "2": 23,
+            "3": 16,
+            "4": 5,
+            "5": 2,
+            "6": 2,
+            "7": 1
+          },
+          "latency_ms": 34.255,
+          "latency_ratio_vs_8": 1.135,
+          "predicted_net_speedup": 1.0058
+        },
+        "16": {
+          "tree_size": 16,
+          "steps": 111,
+          "tokens_covered": 296,
+          "mean_drafts_accepted": 1.6666666666666667,
+          "mat_tokens_per_step": 2.666666666666667,
+          "mean_tree_depth": 5.558558558558558,
+          "mean_nonchain_nodes": 9.63963963963964,
+          "steps_tree_gt_chain": 30,
+          "pct_steps_tree_gt_chain": 27.027027027027028,
+          "matched_hist": {
+            "0": 25,
+            "1": 35,
+            "2": 25,
+            "3": 14,
+            "4": 7,
+            "5": 2,
+            "6": 1,
+            "7": 2
+          },
+          "latency_ms": 39.511,
+          "latency_ratio_vs_8": 1.3091,
+          "predicted_net_speedup": 0.8907
+        },
+        "20": {
+          "tree_size": 20,
+          "steps": 109,
+          "tokens_covered": 296,
+          "mean_drafts_accepted": 1.7155963302752293,
+          "mat_tokens_per_step": 2.715596330275229,
+          "mean_tree_depth": 5.935779816513762,
+          "mean_nonchain_nodes": 13.339449541284404,
+          "steps_tree_gt_chain": 30,
+          "pct_steps_tree_gt_chain": 27.522935779816514,
+          "matched_hist": {
+            "0": 23,
+            "1": 34,
+            "2": 26,
+            "3": 14,
+            "4": 7,
+            "5": 2,
+            "6": 0,
+            "7": 3
+          },
+          "latency_ms": 44.967,
+          "latency_ratio_vs_8": 1.4899,
+          "predicted_net_speedup": 0.797
+        },
+        "24": {
+          "tree_size": 24,
+          "steps": 108,
+          "tokens_covered": 296,
+          "mean_drafts_accepted": 1.7407407407407407,
+          "mat_tokens_per_step": 2.7407407407407405,
+          "mean_tree_depth": 6.064814814814815,
+          "mean_nonchain_nodes": 17.13888888888889,
+          "steps_tree_gt_chain": 31,
+          "pct_steps_tree_gt_chain": 28.703703703703702,
+          "matched_hist": {
+            "0": 23,
+            "1": 33,
+            "2": 24,
+            "3": 16,
+            "4": 7,
+            "5": 2,
+            "6": 0,
+            "7": 3
+          },
+          "latency_ms": 49.871,
+          "latency_ratio_vs_8": 1.6524,
+          "predicted_net_speedup": 0.7253
+        }
+      }
+    },
+    "prose_t06": {
+      "n_tokens": 300,
+      "chain8": {
+        "steps": 120,
+        "tokens_covered": 296,
+        "mean_drafts_accepted": 1.4666666666666666,
+        "mat_tokens_per_step": 2.466666666666667,
+        "matched_hist": {
+          "0": 36,
+          "1": 38,
+          "2": 23,
+          "3": 14,
+          "4": 3,
+          "5": 1,
+          "6": 2,
+          "7": 3
+        }
+      },
+      "trees": {
+        "8": {
+          "tree_size": 8,
+          "steps": 106,
+          "tokens_covered": 296,
+          "mean_drafts_accepted": 1.7924528301886793,
+          "mat_tokens_per_step": 2.7924528301886795,
+          "mean_tree_depth": 4.509433962264151,
+          "mean_nonchain_nodes": 2.839622641509434,
+          "steps_tree_gt_chain": 21,
+          "pct_steps_tree_gt_chain": 19.81132075471698,
+          "matched_hist": {
+            "0": 18,
+            "1": 34,
+            "2": 29,
+            "3": 13,
+            "4": 6,
+            "5": 2,
+            "6": 3,
+            "7": 1
+          },
+          "latency_ms": 30.181,
+          "latency_ratio_vs_8": 1.0,
+          "predicted_net_speedup": 1.1321
+        },
+        "12": {
+          "tree_size": 12,
+          "steps": 103,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 1.883495145631068,
+          "mat_tokens_per_step": 2.883495145631068,
+          "mean_tree_depth": 5.339805825242719,
+          "mean_nonchain_nodes": 6.116504854368932,
+          "steps_tree_gt_chain": 24,
+          "pct_steps_tree_gt_chain": 23.300970873786408,
+          "matched_hist": {
+            "0": 15,
+            "1": 33,
+            "2": 30,
+            "3": 14,
+            "4": 3,
+            "5": 4,
+            "6": 1,
+            "7": 3
+          },
+          "latency_ms": 34.255,
+          "latency_ratio_vs_8": 1.135,
+          "predicted_net_speedup": 1.03
+        },
+        "16": {
+          "tree_size": 16,
+          "steps": 103,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 1.883495145631068,
+          "mat_tokens_per_step": 2.883495145631068,
+          "mean_tree_depth": 5.718446601941747,
+          "mean_nonchain_nodes": 9.54368932038835,
+          "steps_tree_gt_chain": 26,
+          "pct_steps_tree_gt_chain": 25.24271844660194,
+          "matched_hist": {
+            "0": 16,
+            "1": 33,
+            "2": 27,
+            "3": 16,
+            "4": 4,
+            "5": 2,
+            "6": 2,
+            "7": 3
+          },
+          "latency_ms": 39.511,
+          "latency_ratio_vs_8": 1.3091,
+          "predicted_net_speedup": 0.8929
+        },
+        "20": {
+          "tree_size": 20,
+          "steps": 103,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 1.883495145631068,
+          "mat_tokens_per_step": 2.883495145631068,
+          "mean_tree_depth": 6.0,
+          "mean_nonchain_nodes": 13.048543689320388,
+          "steps_tree_gt_chain": 30,
+          "pct_steps_tree_gt_chain": 29.12621359223301,
+          "matched_hist": {
+            "0": 18,
+            "1": 32,
+            "2": 25,
+            "3": 17,
+            "4": 3,
+            "5": 2,
+            "6": 3,
+            "7": 3
+          },
+          "latency_ms": 44.967,
+          "latency_ratio_vs_8": 1.4899,
+          "predicted_net_speedup": 0.7846
+        },
+        "24": {
+          "tree_size": 24,
+          "steps": 102,
+          "tokens_covered": 297,
+          "mean_drafts_accepted": 1.911764705882353,
+          "mat_tokens_per_step": 2.9117647058823533,
+          "mean_tree_depth": 6.196078431372549,
+          "mean_nonchain_nodes": 16.50980392156863,
+          "steps_tree_gt_chain": 29,
+          "pct_steps_tree_gt_chain": 28.431372549019606,
+          "matched_hist": {
+            "0": 17,
+            "1": 34,
+            "2": 22,
+            "3": 17,
+            "4": 4,
+            "5": 1,
+            "6": 4,
+            "7": 3
+          },
+          "latency_ms": 49.871,
+          "latency_ratio_vs_8": 1.6524,
+          "predicted_net_speedup": 0.7144
+        }
+      }
+    }
+  }
+}
